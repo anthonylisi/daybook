@@ -1,0 +1,5 @@
+# Personal data never belongs in this repository.
+private/
+plan-data*
+*.plan.json
+.env*

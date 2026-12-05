@@ -1,0 +1,55 @@
+/* Service worker: keeps the app shell on the device so it opens with no signal.
+   All paths are relative, so the app works from any sub-path of the site. */
+importScripts('./version.js');
+
+const CACHE = 'shell-' + self.APP_VERSION;
+const SHELL = [
+  './',
+  './index.html',
+  './version.js',
+  './manifest.webmanifest',
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png'
+];
+
+self.addEventListener('install', (event) => {
+  // cache: 'reload' skips the browser's HTTP cache, so a new version never stores stale files.
+  event.waitUntil(
+    caches.open(CACHE).then((cache) =>
+      cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))
+    )
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(
+        keys.filter((k) => k.startsWith('shell-') && k !== CACHE).map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
+});
+
+// The page asks for this when the user taps "Update now".
+self.addEventListener('message', (event) => {
+  if (event.data === 'activate-update') self.skipWaiting();
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    caches.match(req, { ignoreSearch: true }).then((hit) => {
+      if (hit) return hit;
+      return fetch(req).catch(() => {
+        if (req.mode === 'navigate') return caches.match('./index.html');
+        return Response.error();
+      });
+    })
+  );
+});
