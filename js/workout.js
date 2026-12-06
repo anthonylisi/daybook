@@ -98,7 +98,14 @@
   root.addEventListener('focusout', function () {
     setTimeout(function () { if (state.deferred && !typing()) { state.deferred = false; render(); } }, 0);
   });
-  function saved() { return refresh().then(D.syncSoon); }
+  // Called after a tap that saved something. A phone leaves the last field focused when a button
+  // is tapped, so let go of it first; otherwise the redraw would wait for the keyboard to close.
+  function saved() {
+    var a = document.activeElement;
+    if (a && root.contains(a) && a.blur) a.blur();
+    state.deferred = false;
+    return refresh().then(D.syncSoon);
+  }
 
   /* ---------- Drawing: which screen? ---------- */
   function render() {

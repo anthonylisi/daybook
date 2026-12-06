@@ -77,17 +77,26 @@
     }, 0);
   });
 
+  // After a tap that saved something: let go of any focused field first (a phone keeps it focused
+  // when a button is tapped), so the redraw is not held back until the keyboard closes.
+  function redraw() {
+    var a = document.activeElement;
+    if (a && root.contains(a) && a.blur) a.blur();
+    state.deferred = false;
+    return refresh();
+  }
+
   /* ---------- Saving ---------- */
   function stamp(data) { data.plan = state.plan.version; return data; }
 
-  function saveOnePerDay(kind, day, data) {
+  function saveOnePerDay(kind, day, data, fromTap) {
     var old = state.idx[kind][day];
     var merged = {};
     var k;
     if (old) for (k in old.data) merged[k] = old.data[k];
     for (k in data) merged[k] = data[k];
     return D.saveEntry({ id: old && old.id, kind: kind, day: day, data: stamp(merged) })
-      .then(refresh).then(syncSoon);
+      .then(fromTap ? redraw : refresh).then(syncSoon);
   }
 
   function setDone(info, done) {
@@ -97,7 +106,7 @@
     } else if (!done && info.entry) {
       p = D.saveEntry({ id: info.entry.id, kind: 'session', day: info.entry.day, data: info.entry.data, deleted: true });
     } else return;
-    p.then(refresh).then(syncSoon);
+    p.then(redraw).then(syncSoon);
   }
 
   function setType(view, dow, type) {
@@ -105,7 +114,7 @@
     types[dow] = type;
     var old = state.idx.layout[view.start];
     D.saveEntry({ id: old && old.id, kind: 'layout', day: view.start, data: stamp({ types: types }) })
-      .then(refresh).then(syncSoon);
+      .then(redraw).then(syncSoon);
   }
 
   /* ---------- Drawing ---------- */
@@ -205,14 +214,14 @@
       card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: 'quiet', text: 'Undo',
         onclick: function () {
           var a = check.applied;
-          D.saveEntry({ id: a.id, kind: 'adjust', day: a.day, data: a.data, deleted: true }).then(refresh).then(syncSoon);
+          D.saveEntry({ id: a.id, kind: 'adjust', day: a.day, data: a.data, deleted: true }).then(redraw).then(syncSoon);
         } })]));
     } else if (canApply) {
       card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button',
         text: 'Apply ' + (check.delta > 0 ? '+' : '') + check.delta + ' kcal',
         onclick: function () {
           D.saveEntry({ kind: 'adjust', day: today(), data: stamp({ delta: check.delta, checkWeek: check.week, fromWeek: check.week }) })
-            .then(refresh).then(syncSoon);
+            .then(redraw).then(syncSoon);
         } })]));
     }
     return card;
@@ -312,10 +321,10 @@
       el('span', { text: 'Drinks' }),
       el('span', { class: 'stepper' }, [
         el('button', { type: 'button', class: 'quiet small', 'aria-label': 'One fewer drink', disabled: info.drinks <= 0, text: '−',
-          onclick: function () { saveOnePerDay('drinks', info.day, { count: Math.max(0, info.drinks - 1) }); } }),
+          onclick: function () { saveOnePerDay('drinks', info.day, { count: Math.max(0, info.drinks - 1) }, true); } }),
         el('span', { class: 'count' + (over ? ' bad' : ''), text: String(info.drinks) }),
         el('button', { type: 'button', class: 'quiet small', 'aria-label': 'One more drink', text: '+',
-          onclick: function () { saveOnePerDay('drinks', info.day, { count: info.drinks + 1 }); } })
+          onclick: function () { saveOnePerDay('drinks', info.day, { count: info.drinks + 1 }, true); } })
       ])
     ]));
     body.appendChild(log);
