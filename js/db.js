@@ -86,6 +86,12 @@
     });
   };
 
+  D.allEntries = function () {
+    return run('entries', 'readonly', function (s, done) {
+      var r = s.getAll(); r.onsuccess = function () { done(r.result.filter(function (e) { return !e.deleted; })); };
+    });
+  };
+
   D.dirtyEntries = function () {
     return run('entries', 'readonly', function (s, done) {
       var r = s.index('dirty').getAll(1); r.onsuccess = function () { done(r.result); };

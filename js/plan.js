@@ -1,0 +1,251 @@
+/* Plan rules: pure calculations with no screen or storage code, so they can be tested on their own.
+   Every number comes from the imported plan file; nothing about any particular plan is written here. */
+(function () {
+  'use strict';
+  var D = self.Daybook = self.Daybook || {};
+  var P = D.Plan = {};
+
+  /* ---------- Dates as 'YYYY-MM-DD' local-day strings ---------- */
+  function utc(day) { var a = day.split('-'); return Date.UTC(+a[0], +a[1] - 1, +a[2]); }
+  function fromUtc(ms) { return new Date(ms).toISOString().slice(0, 10); }
+  P.addDays = function (day, n) { return fromUtc(utc(day) + n * 86400000); };
+  P.diffDays = function (from, to) { return Math.round((utc(to) - utc(from)) / 86400000); };
+  P.toDate = function (day) { var a = day.split('-'); return new Date(+a[0], +a[1] - 1, +a[2]); };
+
+  /* ---------- Clock times as 'HH:MM' ---------- */
+  P.mins = function (hhmm) { var a = hhmm.split(':'); return +a[0] * 60 + +a[1]; };
+  P.clock = function (mins) {
+    mins = ((Math.round(mins) % 1440) + 1440) % 1440;
+    var h = Math.floor(mins / 60), m = mins % 60;
+    var h12 = h % 12 === 0 ? 12 : h % 12;
+    return h12 + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? 'am' : 'pm');
+  };
+
+  /* ---------- Weeks ---------- */
+  P.weekNumber = function (plan, day) { return Math.floor(P.diffDays(plan.start, day) / 7) + 1; };
+  P.weekStart = function (plan, n) { return P.addDays(plan.start, (n - 1) * 7); };
+
+  P.rule = function (plan, n) {
+    var over = (plan.weeks.overrides || {})[String(n)] || {};
+    var rule = {};
+    var k;
+    for (k in plan.weeks.default) rule[k] = plan.weeks.default[k];
+    for (k in over) rule[k] = over[k];
+    rule.week = n;
+    rule.fixedKcal = over.kcal !== undefined;          // e.g. a holiday week: adjustments don't apply
+    rule.intervals = n >= (plan.intervalsFromWeek || Infinity);
+    return rule;
+  };
+
+  /* ---------- Group saved entries for quick lookup ---------- */
+  function newer(a, b) { return !a || Date.parse(b.updated_at) > Date.parse(a.updated_at) ? b : a; }
+
+  P.index = function (entries) {
+    var idx = { weight: {}, drinks: {}, dayinfo: {}, layout: {}, sessions: [], adjusts: [], plan: null };
+    entries.forEach(function (e) {
+      if (e.deleted) return;
+      if (e.kind === 'weight' || e.kind === 'drinks' || e.kind === 'dayinfo' || e.kind === 'layout') {
+        idx[e.kind][e.day] = newer(idx[e.kind][e.day], e);      // one per day: the latest edit wins
+      } else if (e.kind === 'session') idx.sessions.push(e);
+      else if (e.kind === 'adjust') idx.adjusts.push(e);
+      else if (e.kind === 'plan') idx.plan = newer(idx.plan, e);
+    });
+    return idx;
+  };
+
+  function inWeek(day, start) { var d = P.diffDays(start, day); return d >= 0 && d < 7; }
+
+  function average(nums) {
+    if (!nums.length) return null;
+    return nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
+  }
+
+  P.weekWeights = function (plan, n, idx) {
+    var start = P.weekStart(plan, n), out = [];
+    for (var d = 0; d < 7; d++) {
+      var e = idx.weight[P.addDays(start, d)];
+      if (e && typeof e.data.lb === 'number') out.push(e.data.lb);
+    }
+    return out;
+  };
+
+  P.sessionsInWeek = function (plan, n, idx) {
+    var start = P.weekStart(plan, n);
+    return idx.sessions.filter(function (s) { return inWeek(s.day, start); });
+  };
+
+  P.kcalTarget = function (plan, n, idx) {
+    var rule = P.rule(plan, n);
+    if (rule.fixedKcal) return rule.kcal;
+    var delta = idx.adjusts.reduce(function (sum, a) {
+      return sum + (a.data.fromWeek <= n ? (a.data.delta || 0) : 0);
+    }, 0);
+    return rule.kcal + delta;
+  };
+
+  /* ---------- One week, day by day ---------- */
+  P.buildWeek = function (plan, n, idx, today) {
+    var rule = P.rule(plan, n);
+    var start = P.weekStart(plan, n);
+    var saved = idx.layout[start];
+    var types = (saved && saved.data.types) || plan.layouts[rule.layout];
+    var seq = plan.sequence;
+
+    // Lifts follow a fixed order. A missed lift does not use up its place: the next lift done is the next in order.
+    var pos = idx.sessions.filter(function (s) {
+      return s.data.type === 'lift' && P.diffDays(s.day, start) > 0;
+    }).length;
+
+    var lastCardioDay = -1;
+    types.forEach(function (t, i) { if (t === 'cardio') lastCardioDay = i; });
+
+    var days = [];
+    for (var d = 0; d < 7; d++) {
+      var day = P.addDays(start, d);
+      var done = idx.sessions.filter(function (s) { return s.day === day; });
+      var liftDone = done.filter(function (s) { return s.data.type === 'lift'; })[0];
+      var cardioDone = done.filter(function (s) { return s.data.type === 'cardio'; })[0];
+      var type = liftDone ? 'lift' : cardioDone ? 'cardio' : types[d];
+      var info = { day: day, dow: d, type: type, planned: types[d], isToday: day === today, past: day < today };
+
+      if (type === 'lift') {
+        if (liftDone) { info.status = 'done'; info.session = liftDone.data.session; info.entry = liftDone; pos++; }
+        else if (day < today) { info.status = 'missed'; info.session = null; }
+        else { info.status = 'planned'; info.session = seq[pos % seq.length]; pos++; }
+        if (info.session) {
+          var s = plan.sessions[info.session] || { name: info.session, minutes: 0 };
+          info.title = s.name + (s.focus ? ' · ' + s.focus : '');
+          info.minutes = rule.liftMinutes || s.minutes;
+          info.lengthLabel = '~' + info.minutes + ' min';
+        } else {
+          info.title = 'Lift';
+          info.minutes = rule.liftMinutes || 50;
+        }
+        info.note = rule.liftNote || '';
+      } else if (type === 'cardio') {
+        var kind = cardioDone ? cardioDone.data.session
+          : rule.cardioKind ? rule.cardioKind
+          : (rule.intervals && d === lastCardioDay) ? 'intervals' : 'steady';
+        var c = plan.cardio[kind] || plan.cardio.steady;
+        info.session = kind;
+        info.status = cardioDone ? 'done' : (day < today ? 'missed' : 'planned');
+        info.entry = cardioDone || null;
+        info.title = c.name;
+        info.minutes = parseInt(c.minutes, 10) || 30;
+        info.lengthLabel = c.minutes + ' min';
+        info.note = c.detail || '';
+      } else {
+        info.status = 'rest';
+        info.title = 'Rest';
+        info.note = 'Walk only.';
+      }
+      days.push(info);
+    }
+
+    var weights = P.weekWeights(plan, n, idx);
+    var prev = P.weekWeights(plan, n - 1, idx);
+    var drinks = 0;
+    days.forEach(function (x) {
+      var e = idx.drinks[x.day];
+      x.drinks = e && e.data.count ? e.data.count : 0;
+      drinks += x.drinks;
+      var w = idx.weight[x.day];
+      x.weight = w && typeof w.data.lb === 'number' ? w.data.lb : null;
+      var di = idx.dayinfo[x.day];
+      x.time = di && di.data.time ? di.data.time : '';
+    });
+
+    return {
+      week: n, rule: rule, start: start, end: P.addDays(start, 6), days: days, types: types.slice(),
+      kcal: P.kcalTarget(plan, n, idx),
+      sessionsDone: P.sessionsInWeek(plan, n, idx).length,
+      sessionsTarget: rule.lifts + rule.cardio,
+      plannedLifts: days.filter(function (x) { return x.type === 'lift'; }).length,
+      plannedCardio: days.filter(function (x) { return x.type === 'cardio'; }).length,
+      avgWeight: average(weights), weighIns: weights.length,
+      prevAvgWeight: average(prev),
+      drinks: drinks, drinkCap: rule.drinkCap, dailyMax: plan.drinks.dailyMax
+    };
+  };
+
+  /* ---------- The day's meals, shifted around the workout ---------- */
+  P.eating = function (plan, dayInfo, kcalTarget) {
+    var E = plan.eating;
+    var meals = plan.meals.slots.map(function (m) {
+      return { id: m.id, name: m.name, timeLabel: m.timeLabel, time: P.mins(m.time), kcal: m.kcal, protein: m.protein, note: '' };
+    });
+    var notes = [];
+    var shake = null;
+    var start = dayInfo.time ? P.mins(dayInfo.time) : null;
+
+    if (start !== null && dayInfo.type === 'lift') {
+      var end = start + (dayInfo.minutes || 0);
+      if (end < P.mins(E.shakeIfLiftEndsBefore)) {
+        shake = { time: P.clock(end), protein: E.shake.protein, kcal: E.shake.kcal };
+        notes.push('One scoop of whey right after the lift, about ' + P.clock(end) + '. It comes out of Meal 2.');
+        if (meals[1]) meals[1].note = 'Option A without the whey, or option B with half a scoop.';
+      } else if (end <= P.mins(E.noShakeIfLiftEndsBy)) {
+        notes.push('No shake needed: Meal 1 at noon is close enough.');
+      } else {
+        var before = meals.filter(function (m) { return m.time >= start - 180 && m.time <= start - 60; });
+        if (before.length) {
+          notes.push(before[before.length - 1].name + ' sits 1–3 hours before the lift.');
+        } else {
+          var want = start - 120;
+          var near = meals.slice().sort(function (a, b) { return Math.abs(a.time - want) - Math.abs(b.time - want); })[0];
+          near.note = 'Move to about ' + P.clock(want) + ' so it sits 1–3 hours before the lift.';
+          near.timeLabel = P.clock(want);
+        }
+        if (end > P.mins(E.lateLiftEndsAfter)) {
+          var last = meals[meals.length - 1];
+          last.timeLabel = P.clock(end);
+          last.note = 'Right after the lift, even if that is past 8.';
+        }
+      }
+      notes.push('Put most of the day\'s carbs in the meal before or after the workout, whichever comes first.');
+    } else if (start !== null && dayInfo.type === 'cardio') {
+      if (start < 720) notes.push('Morning cardio: fasted is fine.');
+      notes.push('Put most of the day\'s carbs in the meal before or after the workout, whichever comes first.');
+    }
+
+    return {
+      meals: meals, notes: notes, shake: shake,
+      flex: plan.meals.flex, kcal: kcalTarget, protein: plan.targets.protein
+    };
+  };
+
+  /* ---------- The fortnightly calorie check ---------- */
+  P.calorieCheck = function (plan, n, idx) {
+    var cc = plan.calorieCheck;
+    if (!cc || n < cc.firstWeek || (n - cc.firstWeek) % cc.everyWeeks !== 0) return null;
+    var a = P.sessionsInWeek(plan, n - 1, idx).length;
+    var b = P.sessionsInWeek(plan, n - 2, idx).length;
+    var late = average(P.weekWeights(plan, n - 1, idx));
+    var early = average(P.weekWeights(plan, n - 3, idx));
+    var out = {
+      week: n, sessions: [b, a], minSessions: cc.minSessions, step: cc.stepKcal,
+      applied: idx.adjusts.filter(function (x) { return x.data.checkWeek === n; })[0] || null
+    };
+    if (a < cc.minSessions || b < cc.minSessions) { out.verdict = 'attendance'; return out; }
+    if (late === null || early === null) { out.verdict = 'need-weights'; return out; }
+    out.rate = (early - late) / 2;                       // pounds lost per week
+    out.verdict = out.rate < cc.tooSlowLb ? 'cut' : out.rate > cc.tooFastLb ? 'add' : 'hold';
+    out.delta = out.verdict === 'cut' ? -cc.stepKcal : out.verdict === 'add' ? cc.stepKcal : 0;
+    return out;
+  };
+
+  /* ---------- Is this file a plan the app can use? ---------- */
+  P.validate = function (plan) {
+    if (!plan || typeof plan !== 'object') return 'The file is not a plan.';
+    if (plan.format !== 1) return 'The plan file format is not one this version understands.';
+    var need = ['version', 'start', 'targets', 'weeks', 'layouts', 'sequence', 'meals', 'sessions', 'cardio', 'drinks', 'eating'];
+    for (var i = 0; i < need.length; i++) if (plan[need[i]] === undefined) return 'The plan file is missing "' + need[i] + '".';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(plan.start)) return 'The plan start date is not valid.';
+    if (!plan.weeks.default || !plan.layouts[plan.weeks.default.layout]) return 'The plan has no default week.';
+    for (var k in plan.layouts) if (plan.layouts[k].length !== 7) return 'Week layout "' + k + '" does not have seven days.';
+    for (var j = 0; j < plan.sequence.length; j++) {
+      if (!plan.sessions[plan.sequence[j]]) return 'Session "' + plan.sequence[j] + '" is not defined.';
+    }
+    return '';
+  };
+})();

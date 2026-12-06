@@ -16,7 +16,7 @@
   var TITLES = { check: 'Check', week: 'Week', workout: 'Workout' };
   function showTab() {
     var name = location.hash.slice(1);
-    if (!TITLES[name]) name = 'check';
+    if (!TITLES[name]) name = 'week';
     document.querySelectorAll('.panel').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
     document.querySelectorAll('nav.tabs a').forEach(function (a) {
       if (a.dataset.tab === name) a.setAttribute('aria-current', 'page');
