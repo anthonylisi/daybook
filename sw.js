@@ -13,6 +13,7 @@ const SHELL = [
   './js/plan.js',
   './js/app.js',
   './js/week.js',
+  './js/workout.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',

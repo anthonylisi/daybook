@@ -43,6 +43,9 @@
     }, 1500);
   }
 
+  D.el = el;
+  D.syncSoon = syncSoon;
+
   /* ---------- Loading ---------- */
   function load() {
     return Promise.all([D.allEntries(), D.getSession()]).then(function (v) {
@@ -364,6 +367,7 @@
 
   /* ---------- Keep current ---------- */
   document.addEventListener('daybook:changed', refresh);
+  window.addEventListener('hashchange', refresh);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') refresh();
   });

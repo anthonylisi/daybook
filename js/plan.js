@@ -41,7 +41,8 @@
   function newer(a, b) { return !a || Date.parse(b.updated_at) > Date.parse(a.updated_at) ? b : a; }
 
   P.index = function (entries) {
-    var idx = { weight: {}, drinks: {}, dayinfo: {}, layout: {}, sessions: [], adjusts: [], plan: null };
+    var idx = { weight: {}, drinks: {}, dayinfo: {}, layout: {}, sessions: [], adjusts: [], plan: null,
+      sets: [], workouts: [], screen: null, ladder: null, pref: {} };
     entries.forEach(function (e) {
       if (e.deleted) return;
       if (e.kind === 'weight' || e.kind === 'drinks' || e.kind === 'dayinfo' || e.kind === 'layout') {
@@ -49,6 +50,11 @@
       } else if (e.kind === 'session') idx.sessions.push(e);
       else if (e.kind === 'adjust') idx.adjusts.push(e);
       else if (e.kind === 'plan') idx.plan = newer(idx.plan, e);
+      else if (e.kind === 'set') idx.sets.push(e);
+      else if (e.kind === 'workout') idx.workouts.push(e);
+      else if (e.kind === 'screen') idx.screen = newer(idx.screen, e);
+      else if (e.kind === 'ladder') idx.ladder = newer(idx.ladder, e);
+      else if (e.kind === 'pref') idx.pref[e.data.ex] = newer(idx.pref[e.data.ex], e);
     });
     return idx;
   };
@@ -232,6 +238,105 @@
     out.verdict = out.rate < cc.tooSlowLb ? 'cut' : out.rate > cc.tooFastLb ? 'add' : 'hold';
     out.delta = out.verdict === 'cut' ? -cc.stepKcal : out.verdict === 'add' ? cc.stepKcal : 0;
     return out;
+  };
+
+  /* ---------- Workouts ---------- */
+  P.nextLift = function (plan, idx) {
+    var done = idx.sessions.filter(function (s) { return s.data.type === 'lift'; }).length;
+    return plan.sequence[done % plan.sequence.length];
+  };
+
+  P.activeWorkout = function (idx) {
+    var open = idx.workouts.filter(function (w) { return !w.data.finishedAt; });
+    open.sort(function (a, b) { return b.data.startedAt - a.data.startedAt; });
+    return open[0] || null;
+  };
+
+  // The highest rep count in a target like "8–10/side". Targets such as "max clean" have none.
+  P.topReps = function (reps) {
+    if (/max|round/i.test(reps)) return null;
+    var nums = reps.match(/\d+/g);
+    return nums ? Math.max.apply(null, nums.map(Number)) : null;
+  };
+
+  P.ladderRung = function (plan, idx) {
+    if (idx.ladder && typeof idx.ladder.data.rung === 'number') return idx.ladder.data.rung;
+    var passed = idx.screen && idx.screen.data.results && idx.screen.data.results.hinge === 'pass';
+    if (!passed) return 0;
+    var hingeTest = (plan.screen || []).filter(function (t) { return t.id === 'hinge'; })[0];
+    var at = hingeTest ? plan.hingeLadder.indexOf(hingeTest.pass) : -1;
+    return at >= 0 ? at : 0;
+  };
+
+  // The exercises of one session as they should be done this week:
+  // fewer sets in ramp and deload weeks, easier versions where the movement screen or the user says so.
+  P.exercises = function (plan, sessionId, rule, idx) {
+    var session = plan.sessions[sessionId];
+    var results = idx.screen && idx.screen.data.results;
+    return session.exercises.filter(function (ex) {
+      return !(rule.skipAdded && ex.added);
+    }).map(function (ex, i) {
+      var sets = rule.setsPerExercise ? Math.min(ex.sets, rule.setsPerExercise)
+        : rule.deload ? Math.max(1, Math.ceil(ex.sets / 2)) : ex.sets;
+      var name = ex.name, usingAlt = false, inc = ex.inc, rung = null;
+      if (ex.ladder) {
+        rung = Math.min(P.ladderRung(plan, idx), plan.hingeLadder.length - 1);
+        name = plan.hingeLadder[rung];
+        if (/^DB /.test(name)) inc = 'db';
+      } else if (ex.alt) {
+        var pref = idx.pref[ex.id];
+        if (pref) usingAlt = !!pref.data.useAlt;
+        else if (ex.decidedBy) usingAlt = !(results && results[ex.decidedBy] === 'pass');   // no pass recorded: easier version
+        if (usingAlt) name = ex.alt;
+      }
+      return {
+        id: ex.id, key: ex.id + '|' + name, name: name, sets: sets, reps: ex.reps, top: P.topReps(ex.reps),
+        inc: inc, step: (plan.loading.increments || {})[inc] || 0,
+        rest: i < 2 ? plan.rest.firstTwoLiftsSec : plan.rest.othersSec,
+        unit: /\d\s*s$/.test(ex.reps) ? 'sec' : 'reps',
+        noWeight: inc === 'bw' || inc === 'band',
+        perHand: inc === 'db',
+        alt: ex.alt || null, main: ex.name, usingAlt: usingAlt,
+        ladder: !!ex.ladder, rung: rung, added: !!ex.added
+      };
+    });
+  };
+
+  P.setsOf = function (idx, workoutId, key) {
+    return idx.sets.filter(function (s) { return s.data.workout === workoutId && (!key || s.data.key === key); })
+      .sort(function (a, b) { return a.data.n - b.data.n; });
+  };
+
+  // The sets logged the last time this exact movement was done, in an earlier workout.
+  P.lastSets = function (idx, key, notWorkoutId) {
+    var byWorkout = {};
+    idx.sets.forEach(function (s) {
+      if (s.data.key !== key || s.data.workout === notWorkoutId) return;
+      (byWorkout[s.data.workout] = byWorkout[s.data.workout] || []).push(s);
+    });
+    var best = null, bestAt = '';
+    Object.keys(byWorkout).forEach(function (w) {
+      var at = byWorkout[w].reduce(function (m, s) { return s.day > m ? s.day : m; }, '');
+      var stamp = at + byWorkout[w][0].updated_at;
+      if (stamp > bestAt) { bestAt = stamp; best = byWorkout[w]; }
+    });
+    return best ? best.sort(function (a, b) { return a.data.n - b.data.n; }) : [];
+  };
+
+  P.hitTop = function (ex, sets) {
+    return !!ex.top && sets.length >= Math.min(ex.sets, 2) &&
+      sets.every(function (s) { return s.data.reps >= ex.top; });
+  };
+
+  // The loading rule: every set at the top of the range last time means add weight; otherwise repeat.
+  P.suggest = function (ex, last, rule) {
+    if (!last.length) return { weight: null, why: 'First time: start light. Add weight while you could do 4 or more extra reps; stop when you are 3–4 short of your limit.' };
+    if (ex.noWeight) return { weight: null, why: '' };
+    var base = last[0].data.weight;
+    if (typeof base !== 'number') return { weight: null, why: '' };
+    if (rule.deload) return { weight: base, why: 'Deload: same weight as last time, half the sets.' };
+    if (P.hitTop(ex, last) && ex.step) return { weight: base + ex.step, why: 'Every set hit the top of the range last time: add ' + ex.step + ' lb.' };
+    return { weight: base, why: 'Repeat last time\'s weight until every set reaches the top of the range.' };
   };
 
   /* ---------- Is this file a plan the app can use? ---------- */

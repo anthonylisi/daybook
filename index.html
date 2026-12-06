@@ -192,6 +192,36 @@ summary .what { color: var(--muted); flex: 1 1 8em; font-size: 0.95rem; }
 .meals .mn { flex: 1; }
 .meals .meta { display: block; color: var(--muted); font-size: 0.84rem; }
 .meals .meta.shift { color: var(--accent); }
+.ex h2 { font-size: 1.2rem; }
+.ex .target { font-size: 1rem; color: var(--ink); font-weight: 600; margin: 2px 0 0; }
+.progress { font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 4px; }
+.setrow { display: grid; grid-template-columns: 3.2em 1fr 1fr auto; gap: 8px; align-items: end; padding: 10px 0; border-top: 1px solid var(--line); }
+.setrow.noweight { grid-template-columns: 3.2em 1fr auto; }
+.setrow .setn { font-weight: 600; padding-bottom: 12px; }
+.setrow label { display: block; font-size: 0.78rem; color: var(--muted); }
+.setrow input { width: 100%; min-height: 46px; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.setrow.done input { background: var(--accent-soft); border-color: var(--accent); }
+.setrow button { min-width: 5.2em; }
+.rest { text-align: center; border-color: var(--accent); border-width: 2px; }
+.rest .clock { font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; margin: 4px 0; }
+.rest.over { background: var(--accent); color: var(--accent-ink); }
+.rest.over p { color: var(--accent-ink); }
+.rest .actions { justify-content: center; }
+.rest.over button.quiet { color: var(--accent-ink); border-color: var(--accent-ink); }
+.nav2 { display: flex; gap: 10px; margin-bottom: 14px; }
+.nav2 button { flex: 1; }
+.plainlist { margin: 8px 0 0; padding-left: 20px; font-size: 0.95rem; }
+.plainlist li { margin-bottom: 6px; }
+.screen-test { padding: 10px 0; border-top: 1px solid var(--line); }
+.screen-test p { color: var(--ink); margin: 0 0 8px; }
+.choice { display: flex; gap: 8px; }
+.choice button { flex: 1; }
+.choice button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.stoplist { list-style: none; margin: 10px 0 0; padding: 0; font-size: 0.92rem; }
+.stoplist li { padding: 10px 0; border-top: 1px solid var(--line); }
+.stoplist li.emergency { background: var(--bad-soft); border-left: 4px solid var(--bad); padding: 10px; border-radius: 6px; }
+.stoplist strong { display: block; }
+details.plain summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .empty h2 { color: var(--ink); font-size: 1.15rem; margin: 0 0 6px; }
 nav.tabs {
@@ -330,7 +360,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
     <div id="weekRoot"></div>
   </section>
   <section class="panel" data-panel="workout" hidden>
-    <div class="empty"><h2>Workout</h2><p>Not built yet. This arrives at stage 3.</p></div>
+    <div id="workoutRoot"></div>
   </section>
 </main>
 
@@ -349,5 +379,6 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 <script src="js/plan.js"></script>
 <script src="js/app.js"></script>
 <script src="js/week.js"></script>
+<script src="js/workout.js"></script>
 </body>
 </html>
