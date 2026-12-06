@@ -118,7 +118,7 @@ main {
 .banner.install { background: var(--surface); border: 1px dashed var(--line); color: var(--muted); display: block; }
 .banner.install strong { color: var(--ink); }
 label.field { display: block; font-size: 0.9rem; color: var(--muted); margin: 10px 0 6px; }
-input[type="text"] {
+input[type="text"], input[type="email"], input[type="password"] {
   width: 100%;
   font: inherit;
   color: var(--ink);
@@ -144,6 +144,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 button:focus-visible, input:focus-visible, nav.tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .status { font-size: 0.9rem; color: var(--muted); margin-top: 10px; min-height: 1.4em; }
+.banner.stale { background: var(--warn-soft); border: 1px solid var(--warn); color: var(--warn); }
+.notes { list-style: none; margin: 12px 0 0; padding: 0; }
+.notes li { padding: 9px 0; border-top: 1px solid var(--line); font-size: 0.95rem; }
+.notes .meta { display: block; color: var(--muted); font-size: 0.82rem; }
+.notes .pending { color: var(--warn); }
+[hidden] { display: none !important; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .empty h2 { color: var(--ink); font-size: 1.15rem; margin: 0 0 6px; }
 nav.tabs {
@@ -184,12 +190,47 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
     <button id="updateBtn" type="button">Update now</button>
   </div>
   <div class="banner offline" id="offlineBanner" hidden role="status">No connection. The app is running from this device.</div>
+  <div class="banner stale" id="staleBanner" hidden role="status"></div>
 
   <section class="panel" data-panel="check">
     <div class="banner install" id="installHint" hidden>
       <strong>This is a browser tab, not the installed app.</strong>
       On iPhone: tap Share, then Add to Home Screen, then open it from the new icon.
       The checks below only count inside the installed app.
+    </div>
+
+    <div class="card">
+      <h2>Account and sync</h2>
+      <form id="signInForm" hidden autocomplete="on">
+        <p>Sign in once on each device. Entries save on the device first and copy to your private database when there is a connection.</p>
+        <label class="field" for="email">Email</label>
+        <input type="email" id="email" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label class="field" for="password">Password</label>
+        <input type="password" id="password" name="password" autocomplete="current-password" required>
+        <div class="actions"><button type="submit" id="signInBtn">Sign in</button></div>
+      </form>
+      <div id="account" hidden>
+        <ul class="rows">
+          <li><span class="label">Signed in as</span><span class="value" id="vUser"></span></li>
+          <li><span class="label">Last synced</span><span class="value" id="vSynced"></span></li>
+          <li><span class="label">Waiting to sync</span><span class="value" id="vPending"></span></li>
+        </ul>
+        <div class="actions">
+          <button type="button" id="syncBtn">Sync now</button>
+          <button type="button" id="signOutBtn" class="quiet">Sign out</button>
+        </div>
+      </div>
+      <div class="status" id="accountStatus" role="status"></div>
+    </div>
+
+    <div class="card" id="syncTest" hidden>
+      <h2>Sync test</h2>
+      <p>Save a note here, then open the app on your other device. The note should appear there.</p>
+      <label class="field" for="syncNote">Note</label>
+      <input type="text" id="syncNote" maxlength="80" autocomplete="off" placeholder="e.g. hello from the phone">
+      <div class="actions"><button type="button" id="syncNoteBtn">Save and sync</button></div>
+      <div class="status" id="syncNoteStatus" role="status"></div>
+      <ul class="notes" id="noteList"></ul>
     </div>
 
     <div class="card">
@@ -213,7 +254,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
         <li><span class="label">Times opened</span><span class="value" id="vOpens">Checking…</span></li>
         <li><span class="label">Saved note</span><span class="value" id="vNote">Checking…</span></li>
       </ul>
-      <label class="field" for="noteInput">Test note (any word you will recognise)</label>
+      <label class="field" for="noteInput">Storage note (any word you will recognise)</label>
       <input type="text" id="noteInput" maxlength="60" autocomplete="off" placeholder="e.g. blue kettle">
       <div class="actions">
         <button id="saveNote" type="button">Save note</button>
@@ -248,228 +289,9 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 </nav>
 
 <script src="version.js"></script>
-<script>
-(function () {
-  'use strict';
-  var $ = function (id) { return document.getElementById(id); };
-  function set(id, text, tone) {
-    var el = $(id);
-    el.textContent = text;
-    el.className = 'value' + (tone ? ' ' + tone : '');
-  }
-
-  $('version').textContent = 'v' + (self.APP_VERSION || '?');
-
-  /* ---------- Tabs ---------- */
-  var TITLES = { check: 'Check', week: 'Week', workout: 'Workout' };
-  function showTab() {
-    var name = location.hash.slice(1);
-    if (!TITLES[name]) name = 'check';
-    document.querySelectorAll('.panel').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
-    document.querySelectorAll('nav.tabs a').forEach(function (a) {
-      if (a.dataset.tab === name) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
-    });
-    $('title').textContent = TITLES[name];
-    window.scrollTo(0, 0);
-  }
-  window.addEventListener('hashchange', showTab);
-  showTab();
-
-  /* ---------- Installed or browser tab ---------- */
-  var standalone = window.navigator.standalone === true ||
-    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-  set('vMode', standalone ? 'Installed app' : 'Browser tab', standalone ? 'good' : 'warn');
-  $('installHint').hidden = standalone;
-
-  /* ---------- Connection ---------- */
-  function showOnline() {
-    set('vOnline', navigator.onLine ? 'Online' : 'Offline', navigator.onLine ? '' : 'warn');
-    $('offlineBanner').hidden = navigator.onLine;
-  }
-  window.addEventListener('online', showOnline);
-  window.addEventListener('offline', showOnline);
-  showOnline();
-
-  /* ---------- Local database (IndexedDB) ---------- */
-  var dbPromise = new Promise(function (resolve, reject) {
-    if (!('indexedDB' in window)) { reject(new Error('This browser has no local database.')); return; }
-    var req = indexedDB.open('daybook', 1);
-    req.onupgradeneeded = function () { req.result.createObjectStore('kv'); };
-    req.onsuccess = function () { resolve(req.result); };
-    req.onerror = function () { reject(req.error); };
-  });
-  function kvGet(key) {
-    return dbPromise.then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var r = db.transaction('kv').objectStore('kv').get(key);
-        r.onsuccess = function () { resolve(r.result); };
-        r.onerror = function () { reject(r.error); };
-      });
-    });
-  }
-  function kvSet(key, value) {
-    return dbPromise.then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction('kv', 'readwrite');
-        tx.objectStore('kv').put(value, key);
-        tx.oncomplete = function () { resolve(); };
-        tx.onerror = function () { reject(tx.error); };
-        tx.onabort = function () { reject(tx.error); };
-      });
-    });
-  }
-
-  function fmtDate(ms) {
-    return new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-  }
-  function daysBetween(fromMs, toMs) {
-    var a = new Date(fromMs); a.setHours(0, 0, 0, 0);
-    var b = new Date(toMs); b.setHours(0, 0, 0, 0);
-    return Math.round((b - a) / 86400000);
-  }
-
-  function showNote(note) {
-    if (note && note.text) set('vNote', '“' + note.text + '” · ' + fmtDate(note.savedAt), 'good');
-    else set('vNote', 'None saved', 'warn');
-  }
-
-  function storageCheck() {
-    var now = Date.now();
-    return kvGet('firstOpened').then(function (first) {
-      if (!first) { first = now; return kvSet('firstOpened', first).then(function () { return first; }); }
-      return first;
-    }).then(function (first) {
-      set('vFirst', fmtDate(first));
-      set('vDays', String(daysBetween(first, now)));
-      return kvGet('opens');
-    }).then(function (opens) {
-      opens = (opens || 0) + 1;
-      set('vOpens', String(opens));
-      return kvSet('opens', opens);
-    }).then(function () {
-      return kvGet('note');
-    }).then(showNote).catch(function (err) {
-      ['vFirst', 'vDays', 'vOpens', 'vNote'].forEach(function (id) { set(id, 'Unavailable', 'bad'); });
-      $('noteStatus').textContent = 'Local storage failed: ' + (err && err.message ? err.message : 'unknown error') + '. Private browsing blocks it.';
-      $('saveNote').disabled = true;
-    });
-  }
-
-  $('saveNote').addEventListener('click', function () {
-    var text = $('noteInput').value.trim();
-    if (!text) { $('noteStatus').textContent = 'Type a word first.'; return; }
-    var note = { text: text, savedAt: Date.now() };
-    kvSet('note', note).then(function () {
-      showNote(note);
-      $('noteInput').value = '';
-      $('noteStatus').textContent = 'Saved on this device.';
-      showUsage();
-    }).catch(function (err) {
-      $('noteStatus').textContent = 'Could not save: ' + (err && err.message ? err.message : 'unknown error') + '.';
-    });
-  });
-
-  /* ---------- Ask the system to keep storage ---------- */
-  function showUsage() {
-    if (!(navigator.storage && navigator.storage.estimate)) { set('vUsage', 'Not reported'); return; }
-    navigator.storage.estimate().then(function (e) {
-      var kb = Math.round((e.usage || 0) / 1024);
-      set('vUsage', kb < 1024 ? kb + ' KB' : (kb / 1024).toFixed(1) + ' MB');
-    }).catch(function () { set('vUsage', 'Not reported'); });
-  }
-  function persistCheck() {
-    if (!(navigator.storage && navigator.storage.persist)) { set('vPersist', 'Not supported here', 'warn'); return; }
-    navigator.storage.persisted().then(function (already) {
-      return already ? true : navigator.storage.persist();
-    }).then(function (ok) {
-      set('vPersist', ok ? 'Yes' : 'Not granted', ok ? 'good' : 'warn');
-    }).catch(function () { set('vPersist', 'Not reported', 'warn'); });
-  }
-
-  storageCheck().then(function () { persistCheck(); showUsage(); });
-
-  /* ---------- Keep the screen on ---------- */
-  var wakeLock = null;
-  var wakeWanted = false;
-  function wakeUi() {
-    $('wakeBtn').textContent = wakeWanted ? 'Turn off' : 'Turn on';
-  }
-  function requestWake() {
-    if (!('wakeLock' in navigator)) {
-      wakeWanted = false; wakeUi();
-      $('wakeStatus').textContent = 'Not supported on this device.';
-      return;
-    }
-    navigator.wakeLock.request('screen').then(function (lock) {
-      wakeLock = lock;
-      $('wakeStatus').textContent = 'On. The screen should stay awake while this app is open.';
-      lock.addEventListener('release', function () {
-        wakeLock = null;
-        if (wakeWanted) $('wakeStatus').textContent = 'Paused while the app was in the background.';
-      });
-    }).catch(function (err) {
-      wakeWanted = false; wakeUi();
-      $('wakeStatus').textContent = 'The phone refused: ' + (err && err.name ? err.name : 'unknown reason') + '.';
-    });
-  }
-  $('wakeBtn').addEventListener('click', function () {
-    wakeWanted = !wakeWanted;
-    wakeUi();
-    if (wakeWanted) { requestWake(); return; }
-    if (wakeLock) wakeLock.release();
-    $('wakeStatus').textContent = 'Off.';
-  });
-  // The system drops the lock whenever the app is hidden, so ask again on return.
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && wakeWanted && !wakeLock) requestWake();
-  });
-
-  /* ---------- Offline support and updates ---------- */
-  if (!('serviceWorker' in navigator)) {
-    set('vOffline', 'Not supported here', 'bad');
-    return;
-  }
-  var hadController = !!navigator.serviceWorker.controller;
-  var reloading = false;
-
-  function offerUpdate(reg) {
-    if (!reg.waiting || !hadController) return;
-    $('updateBanner').hidden = false;
-    $('updateBtn').onclick = function () {
-      $('updateBtn').disabled = true;
-      reg.waiting.postMessage('activate-update');
-    };
-  }
-
-  navigator.serviceWorker.addEventListener('controllerchange', function () {
-    if (!hadController) { hadController = true; return; }   // first install: nothing to reload
-    if (reloading) return;
-    reloading = true;
-    location.reload();
-  });
-
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).then(function (reg) {
-    offerUpdate(reg);
-    reg.addEventListener('updatefound', function () {
-      var fresh = reg.installing;
-      if (!fresh) return;
-      fresh.addEventListener('statechange', function () {
-        if (fresh.state === 'installed') offerUpdate(reg);
-      });
-    });
-    // Look for a new version each time the app comes back to the front.
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && navigator.onLine) reg.update().catch(function () {});
-    });
-    return navigator.serviceWorker.ready;
-  }).then(function () {
-    set('vOffline', 'Yes', 'good');
-    showUsage();
-  }).catch(function (err) {
-    set('vOffline', 'Failed: ' + (err && err.message ? err.message : 'unknown error'), 'bad');
-  });
-})();
-</script>
+<script src="config.js"></script>
+<script src="js/db.js"></script>
+<script src="js/cloud.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>
