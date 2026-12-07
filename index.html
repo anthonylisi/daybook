@@ -328,8 +328,12 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
         <li><span class="label">Storage kept by the system</span><span class="value" id="vPersist">Checking…</span></li>
         <li><span class="label">Storage used</span><span class="value" id="vUsage">Checking…</span></li>
       </ul>
-      <div class="actions"><button type="button" id="exportBtn" class="quiet">Export my data</button></div>
+      <div class="actions">
+        <button type="button" id="exportBtn" class="quiet">Export my data</button>
+        <button type="button" id="updateCheckBtn" class="quiet">Check for update</button>
+      </div>
       <div class="status" id="exportStatus" role="status"></div>
+      <div class="status" id="updateStatus" role="status"></div>
     </div>
 
     <div class="card">

@@ -1,8 +1,10 @@
 /* Service worker: keeps the app shell on the device so it opens with no signal.
    All paths are relative, so the app works from any sub-path of the site. */
-importScripts('./version.js');
+// The version is written in this file on purpose. A phone decides whether an update exists by comparing
+// THIS file byte for byte, so it must change with every release. Keep it equal to version.js.
+const VERSION = '0.4.4';
 
-const CACHE = 'shell-' + self.APP_VERSION;
+const CACHE = 'shell-' + VERSION;
 const SHELL = [
   './',
   './index.html',

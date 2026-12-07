@@ -359,8 +359,22 @@
     location.reload();
   });
 
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).then(function (reg) {
+  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then(function (reg) {
     offerUpdate(reg);
+    $('updateCheckBtn').addEventListener('click', function () {
+      $('updateStatus').textContent = 'Checking…';
+      reg.update().then(function () {
+        // A new version shows up as "installing" first, then "waiting"; the banner appears once it is ready.
+        if (reg.installing || reg.waiting) {
+          $('updateStatus').textContent = 'A new version is downloading. The update bar will appear at the top in a moment.';
+          offerUpdate(reg);
+        } else {
+          $('updateStatus').textContent = 'This is the latest version (v' + self.APP_VERSION + ').';
+        }
+      }).catch(function (err) {
+        $('updateStatus').textContent = 'Could not check: ' + errText(err);
+      });
+    });
     reg.addEventListener('updatefound', function () {
       var fresh = reg.installing;
       if (!fresh) return;
