@@ -87,7 +87,7 @@
 
       var stale = '';
       if (session && session.expired) {
-        stale = 'Sync is paused: sign in again on the Check tab. Entries on this device are safe.';
+        stale = 'Sync is paused: sign in again on the Check tab. Until you do, unsynced entries exist only on this device.';
       } else if (signedIn && lastSync && Date.now() - lastSync > DAY_MS) {
         stale = 'Not synced since ' + fmtTime(lastSync) + '. ' +
           (pending ? pending + ' waiting on this device. ' : '') +
@@ -196,6 +196,41 @@
   });
 
   document.addEventListener('daybook:changed', renderAccount);
+
+  /* ---------- Unsynced count, shown on every tab ---------- */
+  function showUnsynced() {
+    D.dirtyCount().then(function (n) {
+      $('unsynced').hidden = !n;
+      $('unsynced').textContent = n + ' unsynced';
+    }).catch(function () {});
+  }
+  document.addEventListener('daybook:saved', showUnsynced);
+  document.addEventListener('daybook:changed', showUnsynced);
+  showUnsynced();
+
+  /* ---------- Export everything to a file ---------- */
+  $('exportBtn').addEventListener('click', function () {
+    D.allEntries().then(function (entries) {
+      var name = 'daybook-export-' + D.localDay() + '.json';
+      var text = JSON.stringify({ exportedAt: new Date().toISOString(), app: self.APP_VERSION, entries: entries }, null, 1);
+      var file = null;
+      try { file = new File([text], name, { type: 'application/json' }); } catch (e) { /* older browser */ }
+      // On a phone, hand the file to the share sheet (Save to Files); on a computer, download it.
+      if (isPhone && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        return navigator.share({ files: [file], title: name }).then(function () { return entries.length; });
+      }
+      var url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      var a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      return entries.length;
+    }).then(function (n) {
+      $('exportStatus').textContent = 'Exported ' + n + ' entries.';
+    }).catch(function (err) {
+      $('exportStatus').textContent = err && err.name === 'AbortError' ? 'Export cancelled.' : 'Export failed: ' + errText(err);
+    });
+  });
 
   /* ---------- Storage check ---------- */
   function showNote(note) {

@@ -301,7 +301,7 @@
       (view.rule.fixedKcal ? ' The meals above are the normal day; the rest is yours this week.' : '') }));
     eat.notes.forEach(function (n) { body.appendChild(el('p', { class: 'note shift', text: n })); });
     if (info.drinks > 0 && plan.drinks.drinkingDay && !view.rule.fixedKcal) {
-      body.appendChild(el('p', { class: 'note shift', text: 'Drinking day: ' + plan.drinks.drinkingDay.slice(0, 4).join(' ') }));
+      body.appendChild(el('p', { class: 'note shift', text: 'Drinking day: ' + plan.drinks.drinkingDay.join(' ') }));
     }
 
     /* Log */

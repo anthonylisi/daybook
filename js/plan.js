@@ -116,7 +116,7 @@
 
       if (type === 'lift') {
         if (liftDone) { info.status = 'done'; info.session = liftDone.data.session; info.entry = liftDone; pos++; }
-        else if (day < today) { info.status = 'missed'; info.session = null; }
+        else if (day < today) { info.status = 'missed'; info.session = seq[pos % seq.length]; }   // place not used up
         else { info.status = 'planned'; info.session = seq[pos % seq.length]; pos++; }
         if (info.session) {
           var s = plan.sessions[info.session] || { name: info.session, minutes: 0 };
@@ -193,16 +193,25 @@
       } else if (end <= P.mins(E.noShakeIfLiftEndsBy)) {
         notes.push('No shake needed: Meal 1 at noon is close enough.');
       } else {
-        var before = meals.filter(function (m) { return m.time >= start - 180 && m.time <= start - 60; });
-        if (before.length) {
-          notes.push(before[before.length - 1].name + ' sits 1–3 hours before the lift.');
+        var opens = meals[0].time;                         // the eating window never opens earlier than its first meal
+        var late = end > P.mins(E.lateLiftEndsAfter);
+        if (start < opens + 60) {
+          // Too close to the window opening for a meal to sit an hour before: eat straight after.
+          meals[0].timeLabel = P.clock(Math.max(end, opens));
+          meals[0].note = 'Right after the lift. Nothing before noon.';
         } else {
-          var want = start - 120;
-          var near = meals.slice().sort(function (a, b) { return Math.abs(a.time - want) - Math.abs(b.time - want); })[0];
-          near.note = 'Move to about ' + P.clock(want) + ' so it sits 1–3 hours before the lift.';
-          near.timeLabel = P.clock(want);
+          var pool = late ? meals.slice(0, -1) : meals;    // a late lift's last meal comes after it, not before
+          var before = pool.filter(function (m) { return m.time >= start - 180 && m.time <= start - 60; });
+          if (before.length) {
+            notes.push(before[before.length - 1].name + ' sits 1–3 hours before the lift.');
+          } else if (pool.length) {
+            var want = Math.max(opens, start - 120);
+            var near = pool.slice().sort(function (a, b) { return Math.abs(a.time - want) - Math.abs(b.time - want); })[0];
+            near.note = 'Move to about ' + P.clock(want) + ' so it sits 1–3 hours before the lift.';
+            near.timeLabel = P.clock(want);
+          }
         }
-        if (end > P.mins(E.lateLiftEndsAfter)) {
+        if (late) {
           var last = meals[meals.length - 1];
           last.timeLabel = P.clock(end);
           last.note = 'Right after the lift, even if that is past 8.';
@@ -287,10 +296,10 @@
         var pref = idx.pref[ex.id];
         if (pref) usingAlt = !!pref.data.useAlt;
         else if (ex.decidedBy) usingAlt = !(results && results[ex.decidedBy] === 'pass');   // no pass recorded: easier version
-        if (usingAlt) name = ex.alt;
+        if (usingAlt) { name = ex.alt; inc = ex.altInc || (/\bDB\b|goblet/i.test(ex.alt) ? 'db' : inc); }
       }
       return {
-        id: ex.id, key: ex.id + '|' + name, name: name, sets: sets, reps: ex.reps, top: P.topReps(ex.reps),
+        id: ex.id, key: ex.id + '|' + (ex.ladder ? name : usingAlt ? 'alt' : 'main') + '|' + ex.reps, name: name, sets: sets, reps: ex.reps, top: P.topReps(ex.reps),
         inc: inc, step: (plan.loading.increments || {})[inc] || 0,
         rest: i < 2 ? plan.rest.firstTwoLiftsSec : plan.rest.othersSec,
         unit: /\d\s*s$/.test(ex.reps) ? 'sec' : 'reps',
@@ -323,18 +332,28 @@
     return best ? best.sort(function (a, b) { return a.data.n - b.data.n; }) : [];
   };
 
+  // The working weight is the heaviest one used; lighter build-up sets don't count toward progress.
+  P.working = function (sets) {
+    var weights = sets.map(function (s) { return s.data.weight; }).filter(function (w) { return typeof w === 'number'; });
+    if (!weights.length) return { weight: null, sets: sets };
+    var top = Math.max.apply(null, weights);
+    return { weight: top, sets: sets.filter(function (s) { return s.data.weight === top; }) };
+  };
+
   P.hitTop = function (ex, sets) {
-    return !!ex.top && sets.length >= Math.min(ex.sets, 2) &&
-      sets.every(function (s) { return s.data.reps >= ex.top; });
+    var work = P.working(sets).sets;
+    return !!ex.top && work.length >= Math.min(ex.sets, 2) &&
+      work.every(function (s) { return s.data.reps >= ex.top; });
   };
 
   // The loading rule: every set at the top of the range last time means add weight; otherwise repeat.
-  P.suggest = function (ex, last, rule) {
+  P.suggest = function (ex, last, rule, lastWasDeload) {
     if (!last.length) return { weight: null, why: 'First time: start light. Add weight while you could do 4 or more extra reps; stop when you are 3–4 short of your limit.' };
     if (ex.noWeight) return { weight: null, why: '' };
-    var base = last[0].data.weight;
+    var base = P.working(last).weight;
     if (typeof base !== 'number') return { weight: null, why: '' };
     if (rule.deload) return { weight: base, why: 'Deload: same weight as last time, half the sets.' };
+    if (lastWasDeload) return { weight: base, why: 'Last time was the deload: repeat that weight before adding more.' };
     if (P.hitTop(ex, last) && ex.step) return { weight: base + ex.step, why: 'Every set hit the top of the range last time: add ' + ex.step + ' lb.' };
     return { weight: base, why: 'Repeat last time\'s weight until every set reaches the top of the range.' };
   };

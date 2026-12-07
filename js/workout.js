@@ -290,7 +290,9 @@
     var ex = list[state.ex];
     var logged = P.setsOf(idx, w.id, ex.key);
     var last = P.lastSets(idx, ex.key, w.id);
-    var hint = P.suggest(ex, last, rule);
+    var lastWorkout = last.length ? idx.workouts.filter(function (x) { return x.id === last[0].data.workout; })[0] : null;
+    var lastWasDeload = !!(lastWorkout && P.rule(plan, lastWorkout.data.week || 1).deload);
+    var hint = P.suggest(ex, last, rule, lastWasDeload);
     var totalDone = P.setsOf(idx, w.id).length;
     var totalSets = list.reduce(function (a, x) { return a + x.sets; }, 0);
 
@@ -308,9 +310,11 @@
       el('p', { class: 'target', text: ex.sets + ' × ' + ex.reps })
     ]);
     if (last.length) {
-      var reps = last.map(function (x) { return x.data.reps; }).join(', ');
-      var wt = typeof last[0].data.weight === 'number' ? fmtW(last[0].data.weight) + ' lb × ' : '';
-      card.appendChild(el('p', { class: 'note', text: 'Last time (' + dayLabel(last[0].day) + '): ' + wt + reps }));
+      var same = last.every(function (x) { return x.data.weight === last[0].data.weight; });
+      var shown = same
+        ? (typeof last[0].data.weight === 'number' ? fmtW(last[0].data.weight) + ' lb × ' : '') + last.map(function (x) { return x.data.reps; }).join(', ')
+        : last.map(function (x) { return (typeof x.data.weight === 'number' ? fmtW(x.data.weight) + ' × ' : '') + x.data.reps; }).join(', ');
+      card.appendChild(el('p', { class: 'note', text: 'Last time (' + dayLabel(last[0].day) + '): ' + shown }));
     }
     if (hint.why) card.appendChild(el('p', { class: 'note', text: hint.why }));
 

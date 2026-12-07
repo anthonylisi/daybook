@@ -69,6 +69,7 @@ header.top {
   gap: 12px;
 }
 header.top h1 { font-size: 1.45rem; margin: 0; letter-spacing: -0.01em; }
+header.top .unsynced { font-size: 0.8rem; font-weight: 600; color: var(--warn); background: var(--warn-soft); border-radius: 999px; padding: 2px 9px; margin-right: 6px; }
 header.top .version { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
 main {
   max-width: 640px;
@@ -253,7 +254,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 <body>
 <header class="top">
   <h1 id="title">Check</h1>
-  <span class="version" id="version"></span>
+  <span class="headright"><span class="unsynced" id="unsynced" hidden></span> <span class="version" id="version"></span></span>
 </header>
 
 <main>
@@ -327,6 +328,8 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
         <li><span class="label">Storage kept by the system</span><span class="value" id="vPersist">Checking…</span></li>
         <li><span class="label">Storage used</span><span class="value" id="vUsage">Checking…</span></li>
       </ul>
+      <div class="actions"><button type="button" id="exportBtn" class="quiet">Export my data</button></div>
+      <div class="status" id="exportStatus" role="status"></div>
     </div>
 
     <div class="card">

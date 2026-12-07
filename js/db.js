@@ -72,11 +72,23 @@
       kind: fields.kind,
       day: fields.day || D.localDay(),
       data: fields.data || {},
-      updated_at: new Date().toISOString(),
+      updated_at: null,
       deleted: !!fields.deleted,
       dirty: 1
     };
-    return run('entries', 'readwrite', function (s) { s.put(entry); }).then(function () { return entry; });
+    return run('entries', 'readwrite', function (s) {
+      var now = Date.now();
+      var r = s.get(entry.id);
+      r.onsuccess = function () {
+        // An edit is always stamped later than the copy it replaces, even if this device's clock runs slow.
+        var t = r.result ? Math.max(now, Date.parse(r.result.updated_at) + 1) : now;
+        entry.updated_at = new Date(t).toISOString();
+        s.put(entry);
+      };
+    }).then(function () {
+      if (typeof document !== 'undefined' && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('daybook:saved'));
+      return entry;
+    });
   };
 
   D.entriesByKind = function (kind) {
@@ -117,6 +129,27 @@
     });
   };
 
+  // The server kept its own newer copy of these rows and ignored ours. Take the server's copy,
+  // unless the entry has been edited again on this device since it was sent.
+  D.adoptRemote = function (sent, serverRows) {
+    var sentAt = {};
+    sent.forEach(function (row) { sentAt[row.id] = row.updated_at; });
+    return run('entries', 'readwrite', function (s) {
+      serverRows.forEach(function (row) {
+        var r = s.get(row.id);
+        r.onsuccess = function () {
+          var local = r.result;
+          if (local && local.updated_at !== sentAt[row.id]) return;
+          s.put({
+            id: row.id, kind: row.kind, day: row.day, data: row.data || {},
+            updated_at: new Date(Date.parse(row.updated_at)).toISOString(),
+            deleted: !!row.deleted, dirty: 0
+          });
+        };
+      });
+    });
+  };
+
   // Take rows from the server. The latest edit wins; a newer unsynced local edit is kept.
   D.mergeRemote = function (rows) {
     return run('entries', 'readwrite', function (s) {
@@ -124,7 +157,9 @@
         var r = s.get(row.id);
         r.onsuccess = function () {
           var local = r.result;
-          if (local && Date.parse(local.updated_at) > Date.parse(row.updated_at)) return;
+          // Only an unsynced local edit can outrank the server. A synced copy always yields, so a device
+          // whose clock once ran fast cannot hold on to a stale entry.
+          if (local && local.dirty && Date.parse(local.updated_at) > Date.parse(row.updated_at)) return;
           if (local && local.dirty && Date.parse(local.updated_at) === Date.parse(row.updated_at)) {
             local.dirty = 0; s.put(local); return;
           }

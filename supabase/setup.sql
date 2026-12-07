@@ -21,6 +21,10 @@ language plpgsql
 set search_path = ''
 as $$
 begin
+  -- A device whose clock runs fast must not stamp an entry in the future, or later correct edits would lose to it.
+  if new.updated_at > now() then
+    new.updated_at := now();
+  end if;
   if tg_op = 'UPDATE' and new.updated_at < old.updated_at then
     return null;
   end if;

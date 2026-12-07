@@ -63,12 +63,16 @@
         if (old && old.user && old.user.id !== r.json.user.id) {
           return D.clearEntries().then(function () { return D.kvDel('cursor'); });
         }
+        // A fresh sign-in always pulls the full history, whatever position an earlier session left behind.
+        if (!old) return D.kvDel('cursor');
       }).then(function () { return storeSession(r.json); });
     }).then(function (session) { announce(); return session; });
   };
 
   D.signOut = function () {
-    return D.getSession().then(function (session) {
+    // Let any sync in progress finish first, so it cannot write entries back after the wipe.
+    var settle = syncing ? syncing.then(function () {}, function () {}) : Promise.resolve();
+    return settle.then(D.getSession).then(function (session) {
       var tell = session && !session.expired
         ? request('/auth/v1/logout?scope=local', { method: 'POST', token: session.access_token }).catch(function () {})
         : Promise.resolve();
@@ -93,9 +97,16 @@
           return storeSession(r.json).then(function (s) { return s.access_token; });
         }
         if (r.status === 400 || r.status === 401 || r.status === 403) {
-          session.expired = true;
-          return D.kvSet('session', session).then(function () {
-            throw new AuthError('Sign in again to resume sync.');
+          // Another open copy of the app may have renewed the session a moment ago: use that one.
+          return D.getSession().then(function (now) {
+            if (!now) throw new AuthError('Not signed in.');
+            if (!now.expired && now.refresh_token !== session.refresh_token && now.expires_at - Date.now() > 60000) {
+              return now.access_token;
+            }
+            now.expired = true;
+            return D.kvSet('session', now).then(function () {
+              throw new AuthError('Sign in again to resume sync.');
+            });
           });
         }
         throw new NetError('The sync server did not respond properly (' + r.status + ').');
@@ -111,6 +122,20 @@
     return new NetError('The sync server refused the request (' + r.status + ').' + msg);
   }
 
+  function fetchRows(token, ids) {
+    var out = [];
+    function next(from) {
+      if (from >= ids.length) return Promise.resolve(out);
+      var q = '/rest/v1/entries?select=id,kind,day,data,updated_at,deleted&id=in.(' + ids.slice(from, from + 50).join(',') + ')';
+      return request(q, { token: token }).then(function (r) {
+        if (!r.ok || !Array.isArray(r.json)) throw serverFault(r);
+        out = out.concat(r.json);
+        return next(from + 50);
+      });
+    }
+    return next(0);
+  }
+
   function pushAll(token) {
     return D.dirtyEntries().then(function (dirty) {
       if (!dirty.length) return 0;
@@ -118,12 +143,21 @@
       var rows = batch.map(function (e) {
         return { id: e.id, kind: e.kind, day: e.day, data: e.data, updated_at: e.updated_at, deleted: e.deleted };
       });
-      return request('/rest/v1/entries?on_conflict=id', {
+      return request('/rest/v1/entries?on_conflict=id&select=id', {
         method: 'POST', token: token, body: rows,
-        prefer: 'resolution=merge-duplicates,return=minimal'
+        prefer: 'resolution=merge-duplicates,return=representation'
       }).then(function (r) {
         if (!r.ok) throw serverFault(r);
-        return D.markSynced(rows);
+        if (!Array.isArray(r.json)) return D.markSynced(rows);
+        // The server lists the rows it stored. Any row it left out lost to a newer copy already there.
+        var stored = {};
+        r.json.forEach(function (x) { stored[x.id] = true; });
+        var kept = rows.filter(function (x) { return stored[x.id]; });
+        var lost = rows.filter(function (x) { return !stored[x.id]; });
+        return D.markSynced(kept).then(function () {
+          if (lost.length) return fetchRows(token, lost.map(function (x) { return x.id; }))
+            .then(function (server) { return D.adoptRemote(lost, server); });
+        });
       }).then(function () {
         if (dirty.length > PAGE) return pushAll(token).then(function (n) { return n + batch.length; });
         return batch.length;
