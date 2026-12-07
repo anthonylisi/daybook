@@ -223,6 +223,25 @@ summary .what { color: var(--muted); flex: 1 1 8em; font-size: 0.95rem; }
 .stoplist li.emergency { background: var(--bad-soft); border-left: 4px solid var(--bad); padding: 10px; border-radius: 6px; }
 .stoplist strong { display: block; }
 details.plain summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.exhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.exhead h2 { flex: 1; }
+button.howto { min-height: 40px; padding: 6px 14px; flex: 0 0 auto; }
+.goverlay { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-end; justify-content: center; }
+.gsheet { background: var(--bg); width: 100%; max-width: 640px; max-height: 92vh; max-height: 92dvh; border-radius: 16px 16px 0 0; display: flex; flex-direction: column; overflow: hidden; }
+.ghead { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.gbody { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 4px 16px calc(env(safe-area-inset-bottom) + 20px); }
+.guide { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.guide h2 { font-size: 1.2rem; margin: 4px 0 10px; }
+.gphotos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.gphotos figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.gphotos img { display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; background: var(--line); }
+.gphotos figure span { display: block; padding: 5px 8px; font-size: 0.8rem; color: var(--muted); }
+.gphotos figure.missing img { display: none; }
+.gphotos figure.missing span { padding: 18px 10px; }
+.gsec h3 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 0 4px; }
+.gsec ul { margin: 0; padding-left: 20px; max-width: none; }
+.gsec li { margin-bottom: 5px; }
+@media (min-width: 700px) { .goverlay { align-items: center; } .gsheet { border-radius: 16px; } }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .empty h2 { color: var(--ink); font-size: 1.15rem; margin: 0 0 6px; }
 nav.tabs {
@@ -327,6 +346,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
         <li><span class="label">Connection</span><span class="value" id="vOnline">Checking…</span></li>
         <li><span class="label">Storage kept by the system</span><span class="value" id="vPersist">Checking…</span></li>
         <li><span class="label">Storage used</span><span class="value" id="vUsage">Checking…</span></li>
+        <li><span class="label">Exercise photos saved</span><span class="value" id="vPhotos">Checking…</span></li>
       </ul>
       <div class="actions">
         <button type="button" id="exportBtn" class="quiet">Export my data</button>
@@ -386,6 +406,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 <script src="js/plan.js"></script>
 <script src="js/app.js"></script>
 <script src="js/week.js"></script>
+<script src="js/guide.js"></script>
 <script src="js/workout.js"></script>
 </body>
 </html>

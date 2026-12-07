@@ -2,9 +2,12 @@
    All paths are relative, so the app works from any sub-path of the site. */
 // The version is written in this file on purpose. A phone decides whether an update exists by comparing
 // THIS file byte for byte, so it must change with every release. Keep it equal to version.js.
-const VERSION = '0.4.4';
+const VERSION = '0.4.5';
 
 const CACHE = 'shell-' + VERSION;
+// Keep these two equal to the values in js/guide.js. The photo store is kept across app versions.
+const PHOTO_BASE = 'https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises/';
+const PHOTO_CACHE = 'guide-photos-1';
 const SHELL = [
   './',
   './index.html',
@@ -16,6 +19,7 @@ const SHELL = [
   './js/app.js',
   './js/week.js',
   './js/workout.js',
+  './js/guide.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -50,6 +54,16 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  // Exercise photos come from another site. Serve the copy saved on the device; fetch and keep it if missing.
+  if (url.href.startsWith(PHOTO_BASE)) {
+    event.respondWith(
+      caches.match(req.url).then((hit) => hit || fetch(req.url, { mode: 'cors' }).then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(PHOTO_CACHE).then((c) => c.put(req.url, copy)); }
+        return res;
+      }))
+    );
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

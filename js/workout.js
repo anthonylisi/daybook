@@ -306,7 +306,10 @@
 
     /* Exercise card */
     var card = el('div', { class: 'card ex' }, [
-      el('h2', { text: ex.name }),
+      el('div', { class: 'exhead' }, [
+        el('h2', { text: ex.name }),
+        el('button', { type: 'button', class: 'quiet howto', text: 'How to', onclick: function () { D.Guide.open(ex.name); } })
+      ]),
       el('p', { class: 'target', text: ex.sets + ' × ' + ex.reps })
     ]);
     if (last.length) {

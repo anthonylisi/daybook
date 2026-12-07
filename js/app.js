@@ -208,6 +208,17 @@
   document.addEventListener('daybook:changed', showUnsynced);
   showUnsynced();
 
+  /* ---------- Exercise photos: saved on the device so the guides work with no connection ---------- */
+  function savePhotos() {
+    D.Guide.savePhotos(function (saved, total) {
+      set('vPhotos', saved + ' of ' + total, saved === total ? 'good' : 'warn');
+    }).then(function (r) {
+      set('vPhotos', r.saved + ' of ' + r.total + (r.saved === r.total ? '' : ' (open the app with a connection)'), r.saved === r.total ? 'good' : 'warn');
+    }).catch(function () { set('vPhotos', 'Not available here', 'warn'); });
+  }
+  savePhotos();
+  window.addEventListener('online', savePhotos);
+
   /* ---------- Export everything to a file ---------- */
   $('exportBtn').addEventListener('click', function () {
     D.allEntries().then(function (entries) {
