@@ -260,6 +260,18 @@
     Promise.all(jobs).then(function () { state.ex = null; state.draft = {}; return saved(); });
   }
 
+  // Removes a finished workout, its sets, and the session it recorded, so the lift sequence steps back.
+  function deleteWorkout(w) {
+    var sets = P.setsOf(state.idx, w.id);
+    if (!window.confirm('Delete this workout and its ' + sets.length + ' sets? The next lift goes back to this session.')) return;
+    var jobs = sets.map(function (s) { return D.saveEntry({ id: s.id, kind: 'set', day: s.day, data: s.data, deleted: true }); });
+    state.idx.sessions.filter(function (s) { return s.data.workout === w.id; }).forEach(function (s) {
+      jobs.push(D.saveEntry({ id: s.id, kind: 'session', day: s.day, data: s.data, deleted: true }));
+    });
+    jobs.push(D.saveEntry({ id: w.id, kind: 'workout', day: w.day, data: w.data, deleted: true }));
+    Promise.all(jobs).then(function () { state.summary = null; return saved(); });
+  }
+
   /* ---------- The walkthrough ---------- */
   function renderWorkout(w) {
     var plan = state.plan, idx = state.idx;
@@ -438,8 +450,10 @@
     card.appendChild(list);
     var next = plan.sessions[P.nextLift(plan, idx)];
     card.appendChild(el('p', { class: 'note', text: 'Next lift in the sequence: ' + next.name + '.' }));
-    card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', text: 'Close',
-      onclick: function () { state.summary = null; render(); } })]));
+    card.appendChild(el('div', { class: 'actions' }, [
+      el('button', { type: 'button', text: 'Close', onclick: function () { state.summary = null; render(); } }),
+      el('button', { type: 'button', class: 'quiet', text: 'Delete this workout', onclick: function () { deleteWorkout(w); } })
+    ]));
     root.appendChild(card);
   }
 
