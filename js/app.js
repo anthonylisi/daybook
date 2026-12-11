@@ -370,27 +370,52 @@
     location.reload();
   });
 
+  // Follows a new version while it downloads. It ends up either ready ("installed") or failed ("redundant").
+  function follow(worker, onReady, onFail) {
+    if (!worker) return;
+    if (worker.state === 'installed') { onReady(); return; }
+    worker.addEventListener('statechange', function () {
+      if (worker.state === 'installed') onReady();
+      else if (worker.state === 'redundant' && onFail) onFail();
+    });
+  }
+  function applyNow(reg) { if (reg.waiting) reg.waiting.postMessage('activate-update'); }
+
   navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then(function (reg) {
-    offerUpdate(reg);
+    // A version that finished downloading earlier is applied as the app opens: nothing is on screen to lose yet.
+    if (reg.waiting && hadController) applyNow(reg);
+    // One may already be downloading by the time this code runs; without this it would never be offered.
+    follow(reg.installing, function () { offerUpdate(reg); });
+    reg.addEventListener('updatefound', function () {
+      follow(reg.installing, function () { offerUpdate(reg); });
+    });
+
     $('updateCheckBtn').addEventListener('click', function () {
-      $('updateStatus').textContent = 'Checking…';
+      var status = $('updateStatus');
+      var settled = false;
+      status.textContent = 'Checking…';
+      var slow = setTimeout(function () {
+        if (!settled) status.textContent = 'Still checking. If this does not change, close the app fully and open it again.';
+      }, 15000);
       reg.update().then(function () {
-        // A new version shows up as "installing" first, then "waiting"; the banner appears once it is ready.
-        if (reg.installing || reg.waiting) {
-          $('updateStatus').textContent = 'A new version is downloading. The update bar will appear at the top in a moment.';
-          offerUpdate(reg);
+        settled = true; clearTimeout(slow);
+        if (reg.waiting) {
+          status.textContent = 'Installing the new version…';
+          applyNow(reg);
+        } else if (reg.installing) {
+          status.textContent = 'Downloading the new version…';
+          follow(reg.installing, function () {
+            status.textContent = 'Installing the new version…';
+            applyNow(reg);
+          }, function () {
+            status.textContent = 'The download did not finish. Check your connection and tap again.';
+          });
         } else {
-          $('updateStatus').textContent = 'This is the latest version (v' + self.APP_VERSION + ').';
+          status.textContent = 'This is the latest version (v' + self.APP_VERSION + ').';
         }
       }).catch(function (err) {
-        $('updateStatus').textContent = 'Could not check: ' + errText(err);
-      });
-    });
-    reg.addEventListener('updatefound', function () {
-      var fresh = reg.installing;
-      if (!fresh) return;
-      fresh.addEventListener('statechange', function () {
-        if (fresh.state === 'installed') offerUpdate(reg);
+        settled = true; clearTimeout(slow);
+        status.textContent = 'Could not check: ' + errText(err);
       });
     });
     document.addEventListener('visibilitychange', function () {
