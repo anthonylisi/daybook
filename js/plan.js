@@ -95,7 +95,10 @@
     var start = P.weekStart(plan, n);
     var saved = idx.layout[start];
     var types = (saved && saved.data.types) || plan.layouts[rule.layout];
+    var moves = (saved && saved.data.moved) || {};      // { fromDow: { to: dow, was: type } }
     var seq = plan.sequence;
+    function liftOn(x) { return idx.sessions.some(function (s) { return s.day === x && s.data.type === 'lift'; }); }
+    function dowName(x) { return P.toDate(x).toLocaleDateString(undefined, { weekday: 'short' }); }
 
     // Lifts follow a fixed order. A missed lift does not use up its place: the next lift done is the next in order.
     var pos = idx.sessions.filter(function (s) {
@@ -115,7 +118,11 @@
       var info = { day: day, dow: d, type: type, planned: types[d], isToday: day === today, past: day < today };
 
       if (type === 'lift') {
+        var mv = moves[d];
+        var toDay = mv && mv.to !== d && types[mv.to] === 'lift' ? P.addDays(start, mv.to) : null;
         if (liftDone) { info.status = 'done'; info.session = liftDone.data.session; info.entry = liftDone; pos++; }
+        // Moved to another day this week: it keeps its place in the order and is not counted as missed.
+        else if (toDay && (liftOn(toDay) || toDay >= today)) { info.status = liftOn(toDay) ? 'madeup' : 'moved'; info.movedTo = toDay; }
         else if (day < today) { info.status = 'missed'; info.session = seq[pos % seq.length]; }   // place not used up
         else { info.status = 'planned'; info.session = seq[pos % seq.length]; pos++; }
         if (info.session) {
@@ -148,6 +155,17 @@
       days.push(info);
     }
 
+    // A lift done on a day that was not planned as a lift day makes up a missed one.
+    var extras = days.filter(function (x) { return x.status === 'done' && x.type === 'lift' && x.planned !== 'lift'; });
+    days.forEach(function (x) {
+      if (x.type === 'lift' && x.status === 'missed' && extras.length) { x.status = 'madeup'; x.movedTo = extras.shift().day; }
+      if (!x.movedTo) return;
+      days[P.diffDays(start, x.movedTo)].makesUp = x.day;
+      x.type = 'rest'; x.session = null; x.minutes = 0; x.lengthLabel = ''; x.note = '';
+      x.title = (x.status === 'madeup' ? 'Lift made up ' : 'Lift moved to ') + dowName(x.movedTo);
+    });
+    var missedLifts = days.filter(function (x) { return x.type === 'lift' && x.status === 'missed'; });
+
     var weights = P.weekWeights(plan, n, idx);
     var prev = P.weekWeights(plan, n - 1, idx);
     var drinks = 0;
@@ -162,7 +180,7 @@
     });
 
     return {
-      week: n, rule: rule, start: start, end: P.addDays(start, 6), days: days, types: types.slice(),
+      week: n, rule: rule, start: start, end: P.addDays(start, 6), days: days, types: types.slice(), moved: moves, missedLifts: missedLifts,
       kcal: P.kcalTarget(plan, n, idx),
       sessionsDone: P.sessionsInWeek(plan, n, idx).length,
       sessionsTarget: rule.lifts + rule.cardio,
@@ -298,7 +316,7 @@
         else if (ex.decidedBy) usingAlt = !(results && results[ex.decidedBy] === 'pass');   // no pass recorded: easier version
         if (usingAlt) { name = ex.alt; inc = ex.altInc || (/\bDB\b|goblet/i.test(ex.alt) ? 'db' : inc); }
       }
-      return {
+      var out = {
         id: ex.id, key: ex.id + '|' + (ex.ladder ? name : usingAlt ? 'alt' : 'main') + '|' + ex.reps, name: name, sets: sets, reps: ex.reps, top: P.topReps(ex.reps),
         inc: inc, step: (plan.loading.increments || {})[inc] || 0,
         rest: i < 2 ? plan.rest.firstTwoLiftsSec : plan.rest.othersSec,
@@ -308,7 +326,36 @@
         alt: ex.alt || null, main: ex.name, usingAlt: usingAlt,
         ladder: !!ex.ladder, rung: rung, added: !!ex.added
       };
+      var paired = / \+ /.test(name);
+      if (out.noWeight && (paired || /round/i.test(ex.reps))) {
+        out.roundOnly = true;                              // nothing to weigh: each round is just ticked off
+      } else if (paired) {
+        // Two movements done back to back: each gets its own weight, reps, history and suggestion.
+        var shared = ex.reps.replace(/\s*each\s*$/i, '');
+        out.title = name.replace(/\s*\(superset\)\s*$/i, '');
+        out.parts = out.title.split(' + ').map(function (raw, j) {
+          var m = raw.match(/^(.*?)\s*×\s*(.+)$/);
+          var pn = (m ? m[1] : raw).trim(), pr = m ? m[2].trim() : shared;
+          var pid = ex.id + '/' + (j + 1);
+          return {
+            id: pid, key: pid + '|' + (usingAlt ? 'alt' : 'main') + '|' + pr,
+            legacyKey: j === 0 ? out.key : null,           // sets logged before the split count as the first movement's
+            name: pn.charAt(0).toUpperCase() + pn.slice(1), sets: sets, reps: pr, top: P.topReps(pr),
+            inc: inc, step: out.step, rest: out.rest, unit: 'reps', noWeight: false, perHand: out.perHand
+          };
+        });
+      }
+      return out;
     });
+  };
+
+  // How many sets (or rounds, for paired movements) of an exercise are logged in a workout.
+  P.doneSets = function (idx, workoutId, ex) {
+    if (!ex.parts) return P.setsOf(idx, workoutId, ex.key).length;
+    return Math.min.apply(null, ex.parts.map(function (p) { return P.setsOf(idx, workoutId, p.key).length; }));
+  };
+  P.totalSets = function (list) {
+    return list.reduce(function (a, x) { return a + x.sets * (x.parts ? x.parts.length : 1); }, 0);
   };
 
   P.setsOf = function (idx, workoutId, key) {
@@ -317,7 +364,7 @@
   };
 
   // The sets logged the last time this exact movement was done, in an earlier workout.
-  P.lastSets = function (idx, key, notWorkoutId) {
+  P.lastSets = function (idx, key, notWorkoutId, legacyKey) {
     var byWorkout = {};
     idx.sets.forEach(function (s) {
       if (s.data.key !== key || s.data.workout === notWorkoutId) return;
@@ -329,6 +376,7 @@
       var stamp = at + byWorkout[w][0].updated_at;
       if (stamp > bestAt) { bestAt = stamp; best = byWorkout[w]; }
     });
+    if (!best && legacyKey) return P.lastSets(idx, legacyKey, notWorkoutId);
     return best ? best.sort(function (a, b) { return a.data.n - b.data.n; }) : [];
   };
 

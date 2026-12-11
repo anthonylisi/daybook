@@ -137,7 +137,10 @@
     if (!idx.screen && !state.skipScreen) { root.appendChild(screenCard()); }
 
     var card = el('div', { class: 'card' });
-    var liftToday = info && info.type === 'lift' && info.status !== 'done';
+    var liftToday = info && info.type === 'lift' && info.status === 'planned';
+    var owed = view.missedLifts[0] || null;              // a lift missed earlier this week, not yet made up
+    var wd = function (day) { return P.toDate(day).toLocaleDateString(undefined, { weekday: 'long' }); };
+    var makeUp = owed && !liftToday && !(info && info.status === 'done');
     if (info && info.status === 'done') {
       card.appendChild(el('h2', { text: 'Today is done' }));
       card.appendChild(el('p', { text: info.title + ' is logged. Next lift in the sequence: ' + s.name + '.' }));
@@ -148,16 +151,24 @@
         onclick: function () {
           D.saveEntry({ kind: 'session', day: now, data: stamp({ type: 'cardio', session: info.session }) }).then(saved);
         } })]));
+      if (makeUp) card.appendChild(el('p', { class: 'note shift', text: 'You missed ' + wd(owed.day) + '\'s lift. You can make it up today instead of cardio.' }));
     } else if (liftToday) {
       card.appendChild(el('h2', { text: 'Today: ' + s.name + ' · ' + s.focus }));
       card.appendChild(el('p', { text: 'About ' + (rule.liftMinutes || s.minutes) + ' minutes. ' + (rule.liftNote || '') }));
+      if (info.makesUp) card.appendChild(el('p', { class: 'note shift', text: 'This makes up ' + wd(info.makesUp) + '\'s lift.' }));
+    } else if (makeUp) {
+      card.appendChild(el('h2', { text: 'Make up ' + wd(owed.day) + '\'s lift' }));
+      card.appendChild(el('p', { text: s.name + ' · ' + s.focus + '. About ' + (rule.liftMinutes || s.minutes) + ' minutes. It counts toward this week.' }));
+    } else if (info && info.status === 'moved') {
+      card.appendChild(el('h2', { text: 'Today\'s lift is moved to ' + wd(info.movedTo) }));
+      card.appendChild(el('p', { text: 'Next lift in the sequence: ' + s.name + ' · ' + s.focus + '.' }));
     } else {
       card.appendChild(el('h2', { text: now < plan.start ? 'The plan starts ' + dayLabel(plan.start) : 'No lift planned today' }));
       card.appendChild(el('p', { text: 'Next lift in the sequence: ' + s.name + ' · ' + s.focus + '.' }));
     }
     var cardioToday = info && info.type === 'cardio' && info.status !== 'done';
-    card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: liftToday ? '' : 'quiet',
-      text: (liftToday ? 'Start ' : cardioToday ? 'Lift instead: ' : 'Start anyway: ') + s.name,
+    card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: liftToday || (makeUp && !cardioToday) ? '' : 'quiet',
+      text: (liftToday ? 'Start ' : makeUp ? 'Make up the lift: ' : cardioToday ? 'Lift instead: ' : 'Start anyway: ') + s.name,
       onclick: function () { startWorkout(next, n); } })]));
     root.appendChild(card);
 
@@ -282,19 +293,23 @@
     if (state.ex === null) {                       // resuming: go to the first exercise with sets left
       state.ex = 0;
       for (var i = 0; i < list.length; i++) {
-        if (P.setsOf(idx, w.id, list[i].key).length < list[i].sets) { state.ex = i; break; }
+        if (P.doneSets(idx, w.id, list[i]) < list[i].sets) { state.ex = i; break; }
         state.ex = Math.min(i + 1, list.length - 1);
       }
     }
     state.ex = Math.max(0, Math.min(state.ex, list.length - 1));
     var ex = list[state.ex];
-    var logged = P.setsOf(idx, w.id, ex.key);
-    var last = P.lastSets(idx, ex.key, w.id);
-    var lastWorkout = last.length ? idx.workouts.filter(function (x) { return x.id === last[0].data.workout; })[0] : null;
-    var lastWasDeload = !!(lastWorkout && P.rule(plan, lastWorkout.data.week || 1).deload);
-    var hint = P.suggest(ex, last, rule, lastWasDeload);
+    // A paired exercise is logged as its two movements; anything else is one unit.
+    var units = (ex.parts || [ex]).map(function (u) {
+      var last = P.lastSets(idx, u.key, w.id, u.legacyKey);
+      var lastWorkout = last.length ? idx.workouts.filter(function (x) { return x.id === last[0].data.workout; })[0] : null;
+      var lastWasDeload = !!(lastWorkout && P.rule(plan, lastWorkout.data.week || 1).deload);
+      return { ex: u, logged: P.setsOf(idx, w.id, u.key), last: last, hint: P.suggest(u, last, rule, lastWasDeload) };
+    });
+    var logged = units[0].logged;
+    var doneHere = P.doneSets(idx, w.id, ex);
     var totalDone = P.setsOf(idx, w.id).length;
-    var totalSets = list.reduce(function (a, x) { return a + x.sets; }, 0);
+    var totalSets = P.totalSets(list);
 
     var head = el('div', { class: 'card' }, [
       el('p', { class: 'progress', text: s.name + ' · exercise ' + (state.ex + 1) + ' of ' + list.length + ' · ' + totalDone + ' of ' + totalSets + ' sets' }),
@@ -307,21 +322,32 @@
     /* Exercise card */
     var card = el('div', { class: 'card ex' }, [
       el('div', { class: 'exhead' }, [
-        el('h2', { text: ex.name }),
+        el('h2', { text: ex.title || ex.name }),
         el('button', { type: 'button', class: 'quiet howto', text: 'How to', onclick: function () { D.Guide.open(ex.name); } })
       ]),
-      el('p', { class: 'target', text: ex.sets + ' × ' + ex.reps })
+      el('p', { class: 'target', text: ex.parts ? ex.sets + ' rounds × ' + ex.reps
+        : ex.roundOnly ? ex.sets + ' rounds' : ex.sets + ' × ' + ex.reps })
     ]);
-    if (last.length) {
+    if (ex.parts) card.appendChild(el('p', { class: 'note', text: 'Do both movements back to back, then rest. Each has its own weight.' }));
+    var firstTime = '';
+    units.forEach(function (u) {
+      var last = u.last, tag = ex.parts ? u.ex.name + ': ' : '';
+      if (!last.length) { firstTime = u.hint.why; return; }
+      if (ex.roundOnly) return;
       var same = last.every(function (x) { return x.data.weight === last[0].data.weight; });
       var shown = same
         ? (typeof last[0].data.weight === 'number' ? fmtW(last[0].data.weight) + ' lb × ' : '') + last.map(function (x) { return x.data.reps; }).join(', ')
         : last.map(function (x) { return (typeof x.data.weight === 'number' ? fmtW(x.data.weight) + ' × ' : '') + x.data.reps; }).join(', ');
-      card.appendChild(el('p', { class: 'note', text: 'Last time (' + dayLabel(last[0].day) + '): ' + shown }));
-    }
-    if (hint.why) card.appendChild(el('p', { class: 'note', text: hint.why }));
+      card.appendChild(el('p', { class: 'note', text: (tag ? tag + 'last time (' : 'Last time (') + dayLabel(last[0].day) + '): ' + shown }));
+      if (u.hint.why) card.appendChild(el('p', { class: 'note', text: tag + u.hint.why }));
+    });
+    if (firstTime && !ex.roundOnly) card.appendChild(el('p', { class: 'note', text: firstTime }));
 
-    for (var n = 1; n <= ex.sets; n++) card.appendChild(setRow(w, ex, n, logged, hint));
+    for (var n = 1; n <= ex.sets; n++) {
+      card.appendChild(ex.parts ? roundRow(w, ex, n, units)
+        : ex.roundOnly ? tickRow(w, ex, n, logged)
+        : setRow(w, ex, n, logged, units[0].hint));
+    }
     if (state.message) card.appendChild(el('div', { class: 'status', role: 'status', text: state.message }));
 
     if (ex.alt) {
@@ -362,7 +388,7 @@
 
     /* Navigation */
     var isLast = state.ex === list.length - 1;
-    var exDone = logged.length >= ex.sets;
+    var exDone = doneHere >= ex.sets;
     root.appendChild(el('div', { class: 'nav2' }, [
       el('button', { type: 'button', class: 'quiet', text: '‹ Previous', disabled: state.ex === 0,
         onclick: function () { state.ex--; state.message = ''; render(); window.scrollTo(0, 0); } }),
@@ -423,6 +449,84 @@
     ]);
   }
 
+  // One round of a paired exercise: a weight and a rep count for each movement, saved together.
+  function roundRow(w, ex, n, units) {
+    var rows = units.map(function (u, j) {
+      var p = u.ex;
+      var have = u.logged.filter(function (x) { return x.data.n === n; })[0] || null;
+      var dk = w.id + '|' + p.key + '|' + n;
+      var draft = state.draft[dk] || {};
+      var prev = u.logged.filter(function (x) { return x.data.n < n && typeof x.data.weight === 'number'; }).pop();
+      var weightValue = draft.weight !== undefined ? draft.weight
+        : have && typeof have.data.weight === 'number' ? fmtW(have.data.weight)
+        : prev ? fmtW(prev.data.weight)
+        : u.hint.weight !== null ? fmtW(u.hint.weight) : '';
+      var repsValue = draft.reps !== undefined ? draft.reps : have ? String(have.data.reps) : '';
+      var wIn = el('input', { type: 'number', inputmode: 'decimal', step: '0.5', min: '0', value: weightValue,
+        id: 'w' + n + '_' + j, oninput: function (ev) { (state.draft[dk] = state.draft[dk] || {}).weight = ev.target.value; } });
+      var rIn = el('input', { type: 'number', inputmode: 'numeric', step: '1', min: '0', value: repsValue, placeholder: p.top ? String(p.top) : '',
+        id: 'r' + n + '_' + j, oninput: function (ev) { (state.draft[dk] = state.draft[dk] || {}).reps = ev.target.value; } });
+      return { p: p, have: have, dk: dk, wIn: wIn, rIn: rIn, j: j };
+    });
+    var allHave = rows.every(function (r) { return r.have; });
+
+    function save() {
+      primeSound();
+      var vals = [];
+      for (var i = 0; i < rows.length; i++) {
+        var reps = parseInt(rows[i].rIn.value, 10), weight = parseFloat(rows[i].wIn.value);
+        if (isNaN(weight) || weight < 0) { state.message = 'Round ' + n + ', ' + rows[i].p.name + ': enter the weight first.'; render(); return; }
+        if (isNaN(reps) || reps <= 0) { state.message = 'Round ' + n + ', ' + rows[i].p.name + ': enter the reps first.'; render(); return; }
+        vals.push({ weight: weight, reps: reps });
+      }
+      state.message = '';
+      Promise.all(rows.map(function (r, i) {
+        delete state.draft[r.dk];
+        return D.saveEntry({ id: r.have && r.have.id, kind: 'set', day: w.day, data: stamp({
+          workout: w.id, session: w.data.session, ex: r.p.id, key: r.p.key, name: r.p.name, pair: ex.id,
+          n: n, weight: vals[i].weight, reps: vals[i].reps, unit: 'reps'
+        }) });
+      })).then(function () {
+        if (!allHave) startRest(ex.rest);
+        return saved();
+      });
+    }
+
+    return el('div', { class: 'round' + (allHave ? ' done' : '') }, [
+      el('div', { class: 'roundhead' }, [
+        el('span', { class: 'setn', text: 'Round ' + n }),
+        el('button', { type: 'button', class: allHave ? 'quiet' : '', text: allHave ? 'Update' : 'Save round', onclick: save })
+      ])
+    ].concat(rows.map(function (r) {
+      return el('div', { class: 'setrow pairrow' + (r.have ? ' done' : '') }, [
+        el('span', { class: 'pname', text: r.p.name }),
+        el('div', {}, [el('label', { for: 'w' + n + '_' + r.j, text: r.p.perHand ? 'lb each' : 'lb' }), r.wIn]),
+        el('div', {}, [el('label', { for: 'r' + n + '_' + r.j, text: 'reps' }), r.rIn])
+      ]);
+    })));
+  }
+
+  // A round with nothing to weigh or count: one tap marks it done.
+  function tickRow(w, ex, n, logged) {
+    var have = logged.filter(function (x) { return x.data.n === n; })[0] || null;
+    function toggle() {
+      primeSound();
+      state.message = '';
+      if (have) {
+        D.saveEntry({ id: have.id, kind: 'set', day: have.day, data: have.data, deleted: true }).then(saved);
+        return;
+      }
+      D.saveEntry({ kind: 'set', day: w.day, data: stamp({
+        workout: w.id, session: w.data.session, ex: ex.id, key: ex.key, name: ex.name, n: n, weight: null, reps: 1, unit: 'round'
+      }) }).then(function () { startRest(ex.rest); return saved(); });
+    }
+    return el('div', { class: 'setrow tickrow' + (have ? ' done' : '') }, [
+      el('span', { class: 'setn', text: 'Round ' + n }),
+      el('span', { class: 'tickstate', text: have ? 'Done' : '' }),
+      el('button', { type: 'button', class: have ? 'quiet' : '', text: have ? 'Undo' : 'Round done', onclick: toggle })
+    ]);
+  }
+
   /* ---------- End-of-session summary ---------- */
   function renderSummary() {
     var plan = state.plan, idx = state.idx;
@@ -440,15 +544,19 @@
     var byKey = {}, order = [];
     all.forEach(function (x) { if (!byKey[x.data.key]) { byKey[x.data.key] = []; order.push(x.data.key); } byKey[x.data.key].push(x); });
     var targets = {};
-    P.exercises(plan, w.data.session, rule, idx).forEach(function (ex) { targets[ex.key] = ex; });
+    P.exercises(plan, w.data.session, rule, idx).forEach(function (ex) {
+      targets[ex.key] = ex;
+      (ex.parts || []).forEach(function (p) { targets[p.key] = p; });
+    });
     var list = el('ul', { class: 'plainlist' });
     order.forEach(function (key) {
       var sets = byKey[key], ex = targets[key];
-      var line = sets[0].data.name + ': ' + sets.map(function (x) {
+      var line = sets[0].data.unit === 'round' ? sets[0].data.name + ': ' + sets.length + (sets.length === 1 ? ' round' : ' rounds')
+        : sets[0].data.name + ': ' + sets.map(function (x) {
         return (typeof x.data.weight === 'number' ? fmtW(x.data.weight) + ' × ' : '') + x.data.reps + (x.data.unit === 'sec' ? ' s' : '');
       }).join(', ');
       var li = el('li', { text: line });
-      if (ex && !ex.noWeight && !rule.deload && P.hitTop(ex, sets) && sets.length >= ex.sets) {
+      if (ex && !ex.noWeight && !ex.parts && !rule.deload && P.hitTop(ex, sets) && sets.length >= ex.sets) {
         li.appendChild(el('span', { class: 'meta', text: ' Every set hit the top of the range: add ' + ex.step + ' lb next time.' }));
       }
       list.appendChild(li);

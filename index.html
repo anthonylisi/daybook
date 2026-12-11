@@ -203,6 +203,14 @@ summary .what { color: var(--muted); flex: 1 1 8em; font-size: 0.95rem; }
 .setrow input { width: 100%; min-height: 46px; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .setrow.done input { background: var(--accent-soft); border-color: var(--accent); }
 .setrow button { min-width: 5.2em; }
+.round { border-top: 1px solid var(--line); padding: 10px 0 2px; }
+.roundhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.roundhead .setn { font-weight: 600; }
+.setrow.pairrow { grid-template-columns: 1fr 5.4em 5.4em; border-top: 0; padding: 6px 0; }
+.pairrow .pname { font-size: 0.92rem; padding-bottom: 12px; }
+.setrow.tickrow { grid-template-columns: 4.6em 1fr auto; align-items: center; }
+.setrow.tickrow .setn { padding-bottom: 0; }
+.tickrow .tickstate { color: var(--accent); font-weight: 600; }
 .rest { text-align: center; border-color: var(--accent); border-width: 2px; }
 .rest .clock { font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; margin: 4px 0; }
 .rest.over { background: var(--accent); color: var(--accent-ink); }

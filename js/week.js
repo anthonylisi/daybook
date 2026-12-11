@@ -112,9 +112,34 @@
   function setType(view, dow, type) {
     var types = view.types.slice();
     types[dow] = type;
+    var moved = {};                                      // a move that involves this day no longer holds
+    Object.keys(view.moved).forEach(function (k) {
+      if (+k !== dow && view.moved[k].to !== dow) moved[k] = view.moved[k];
+    });
+    saveLayout(view, types, moved);
+  }
+
+  function saveLayout(view, types, moved) {
     var old = state.idx.layout[view.start];
-    D.saveEntry({ id: old && old.id, kind: 'layout', day: view.start, data: stamp({ types: types }) })
+    D.saveEntry({ id: old && old.id, kind: 'layout', day: view.start, data: stamp({ types: types, moved: moved }) })
       .then(redraw).then(syncSoon);
+  }
+
+  // Move a lift to another day of the same week, so it is made up instead of lost.
+  function moveLift(view, fromDow, toDow) {
+    var types = view.types.slice(), moved = {};
+    Object.keys(view.moved).forEach(function (k) { moved[k] = view.moved[k]; });
+    moved[fromDow] = { to: toDow, was: types[toDow] };
+    types[toDow] = 'lift';
+    saveLayout(view, types, moved);
+  }
+
+  function undoMove(view, fromDow) {
+    var types = view.types.slice(), moved = {};
+    Object.keys(view.moved).forEach(function (k) { if (+k !== fromDow) moved[k] = view.moved[k]; });
+    var mv = view.moved[fromDow];
+    if (mv) types[mv.to] = mv.was || 'rest';
+    saveLayout(view, types, moved);
   }
 
   /* ---------- Drawing ---------- */
@@ -234,6 +259,8 @@
     var isOpen = state.open[info.day] !== undefined ? state.open[info.day] : info.isToday;
     var chip = info.status === 'done' ? el('span', { class: 'chip good', text: 'Done' })
       : info.status === 'missed' ? el('span', { class: 'chip bad', text: 'Missed' })
+      : info.status === 'madeup' ? el('span', { class: 'chip good', text: 'Made up' })
+      : info.status === 'moved' ? el('span', { class: 'chip', text: 'Moved' })
       : info.isToday ? el('span', { class: 'chip', text: 'Today' }) : null;
 
     var summary = el('summary', {}, [
@@ -249,6 +276,7 @@
     /* Session */
     var active = info.type !== 'rest';
     if (info.note) body.appendChild(el('p', { class: 'note', text: info.note }));
+    if (info.makesUp) body.appendChild(el('p', { class: 'note shift', text: 'Makes up the lift from ' + dayLabel(info.makesUp, true) + '.' }));
     var controls = el('div', { class: 'fields' });
     if (active && (info.session || info.entry)) {
       controls.appendChild(el('label', { class: 'tick' }, [
@@ -273,6 +301,31 @@
       ]));
     }
     body.appendChild(controls);
+
+    /* Making up a lift on another day of this week */
+    var now = today();
+    var canMove = info.type === 'lift' && view.end >= now && info.day <= now &&
+      (info.status === 'missed' || (info.status === 'planned' && info.isToday));
+    if (canMove) {
+      var spots = view.days.filter(function (x) {
+        return x.day >= now && x.day !== info.day && x.planned !== 'lift' && !(x.type === 'lift' && x.status === 'done');
+      });
+      if (spots.length) {
+        body.appendChild(el('label', { class: 'inline' }, [
+          el('span', { text: info.status === 'missed' ? 'Make it up on' : 'Move this lift to' }),
+          el('select', { onchange: function (ev) { if (ev.target.value !== '') moveLift(view, info.dow, +ev.target.value); } },
+            [el('option', { value: '', text: 'Choose a day…' })].concat(spots.map(function (x) {
+              return el('option', { value: String(x.dow), text: dayLabel(x.day) + ' (' + TYPE_NAMES[x.planned].toLowerCase() + ' day)' });
+            })))
+        ]));
+      } else if (info.status === 'missed') {
+        body.appendChild(el('p', { class: 'note', text: 'No free day is left this week. The lift stays next in line.' }));
+      }
+    }
+    if (info.status === 'moved') {
+      body.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: 'quiet', text: 'Undo the move',
+        onclick: function () { undoMove(view, info.dow); } })]));
+    }
 
     /* Meals */
     var eat = P.eating(plan, info, view.kcal);
