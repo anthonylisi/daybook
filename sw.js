@@ -2,7 +2,7 @@
    All paths are relative, so the app works from any sub-path of the site. */
 // The version is written in this file on purpose. A phone decides whether an update exists by comparing
 // THIS file byte for byte, so it must change with every release. Keep it equal to version.js.
-const VERSION = '0.4.7';
+const VERSION = '0.4.8';
 
 const CACHE = 'shell-' + VERSION;
 // Keep these two equal to the values in js/guide.js. The photo store is kept across app versions.

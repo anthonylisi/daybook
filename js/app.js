@@ -210,13 +210,15 @@
 
   /* ---------- Exercise photos: saved on the device so the guides work with no connection ---------- */
   function savePhotos() {
+    if (!D.Guide) { set('vPhotos', 'Not available here', 'warn'); return; }
     D.Guide.savePhotos(function (saved, total) {
       set('vPhotos', saved + ' of ' + total, saved === total ? 'good' : 'warn');
     }).then(function (r) {
       set('vPhotos', r.saved + ' of ' + r.total + (r.saved === r.total ? '' : ' (open the app with a connection)'), r.saved === r.total ? 'good' : 'warn');
     }).catch(function () { set('vPhotos', 'Not available here', 'warn'); });
   }
-  savePhotos();
+  // The guide code loads after this file, so wait for the whole page before using it.
+  window.addEventListener('load', savePhotos);
   window.addEventListener('online', savePhotos);
 
   /* ---------- Export everything to a file ---------- */
