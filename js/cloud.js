@@ -5,6 +5,7 @@
   var D = self.Daybook = self.Daybook || {};
   var cfg = self.DAYBOOK_CONFIG;
   var PAGE = 500;
+  var OVERLAP_MS = 5 * 60 * 1000;
 
   function AuthError(message) { this.name = 'AuthError'; this.message = message; }
   AuthError.prototype = Object.create(Error.prototype);
@@ -167,7 +168,9 @@
 
   function pullAll(token) {
     return D.kvGet('cursor').then(function (cursor) {
-      var since = cursor || '1970-01-01T00:00:00Z';
+      // Read again from a few minutes before the last position. A row that another device was still
+      // saving at that moment would otherwise be skipped for good; reading a row twice is harmless.
+      var since = cursor ? new Date(Date.parse(cursor) - OVERLAP_MS).toISOString() : '1970-01-01T00:00:00Z';
       var newest = cursor;
       var total = 0;
       function page(offset) {
@@ -177,8 +180,10 @@
         return request(q, { token: token }).then(function (r) {
           if (!r.ok || !Array.isArray(r.json)) throw serverFault(r);
           if (!r.json.length) return;
-          total += r.json.length;
-          newest = r.json[r.json.length - 1].synced_at;
+          // Rows from the overlap were seen before: only count the ones past the last position as new.
+          total += r.json.filter(function (x) { return !cursor || x.synced_at > cursor; }).length;
+          var last = r.json[r.json.length - 1].synced_at;
+          if (!newest || last > newest) newest = last;
           return D.mergeRemote(r.json).then(function () {
             if (r.json.length === PAGE) return page(offset + PAGE);
           });

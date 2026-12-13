@@ -240,6 +240,7 @@
       return entries.length;
     }).then(function (n) {
       $('exportStatus').textContent = 'Exported ' + n + ' entries.';
+      return D.kvSet('lastExport', Date.now()).then(function () { if (self.DaybookSafety) self.DaybookSafety.check(); });
     }).catch(function (err) {
       $('exportStatus').textContent = err && err.name === 'AbortError' ? 'Export cancelled.' : 'Export failed: ' + errText(err);
     });
@@ -348,86 +349,5 @@
     if (document.visibilityState === 'visible' && wakeWanted && !wakeLock) requestWake();
   });
 
-  /* ---------- Offline support and updates ---------- */
-  if (!('serviceWorker' in navigator)) {
-    set('vOffline', 'Not supported here', 'bad');
-    return;
-  }
-  var hadController = !!navigator.serviceWorker.controller;
-  var reloading = false;
-
-  function offerUpdate(reg) {
-    if (!reg.waiting || !hadController) return;
-    $('updateBanner').hidden = false;
-    $('updateBtn').onclick = function () {
-      $('updateBtn').disabled = true;
-      reg.waiting.postMessage('activate-update');
-    };
-  }
-
-  navigator.serviceWorker.addEventListener('controllerchange', function () {
-    if (!hadController) { hadController = true; return; }   // first install: nothing to reload
-    if (reloading) return;
-    reloading = true;
-    location.reload();
-  });
-
-  // Follows a new version while it downloads. It ends up either ready ("installed") or failed ("redundant").
-  function follow(worker, onReady, onFail) {
-    if (!worker) return;
-    if (worker.state === 'installed') { onReady(); return; }
-    worker.addEventListener('statechange', function () {
-      if (worker.state === 'installed') onReady();
-      else if (worker.state === 'redundant' && onFail) onFail();
-    });
-  }
-  function applyNow(reg) { if (reg.waiting) reg.waiting.postMessage('activate-update'); }
-
-  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then(function (reg) {
-    // A version that finished downloading earlier is applied as the app opens: nothing is on screen to lose yet.
-    if (reg.waiting && hadController) applyNow(reg);
-    // One may already be downloading by the time this code runs; without this it would never be offered.
-    follow(reg.installing, function () { offerUpdate(reg); });
-    reg.addEventListener('updatefound', function () {
-      follow(reg.installing, function () { offerUpdate(reg); });
-    });
-
-    $('updateCheckBtn').addEventListener('click', function () {
-      var status = $('updateStatus');
-      var settled = false;
-      status.textContent = 'Checking…';
-      var slow = setTimeout(function () {
-        if (!settled) status.textContent = 'Still checking. If this does not change, close the app fully and open it again.';
-      }, 15000);
-      reg.update().then(function () {
-        settled = true; clearTimeout(slow);
-        if (reg.waiting) {
-          status.textContent = 'Installing the new version…';
-          applyNow(reg);
-        } else if (reg.installing) {
-          status.textContent = 'Downloading the new version…';
-          follow(reg.installing, function () {
-            status.textContent = 'Installing the new version…';
-            applyNow(reg);
-          }, function () {
-            status.textContent = 'The download did not finish. Check your connection and tap again.';
-          });
-        } else {
-          status.textContent = 'This is the latest version (v' + self.APP_VERSION + ').';
-        }
-      }).catch(function (err) {
-        settled = true; clearTimeout(slow);
-        status.textContent = 'Could not check: ' + errText(err);
-      });
-    });
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && navigator.onLine) reg.update().catch(function () {});
-    });
-    return navigator.serviceWorker.ready;
-  }).then(function () {
-    set('vOffline', 'Yes', 'good');
-    showUsage();
-  }).catch(function (err) {
-    set('vOffline', 'Failed: ' + errText(err), 'bad');
-  });
+  // Offline support, updates and sync-on-open live in js/boot.js, so a fault in this file cannot switch them off.
 })();

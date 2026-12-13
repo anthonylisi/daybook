@@ -146,6 +146,11 @@ button:focus-visible, input:focus-visible, nav.tabs a:focus-visible { outline: 2
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .status { font-size: 0.9rem; color: var(--muted); margin-top: 10px; min-height: 1.4em; }
 .banner.stale { background: var(--warn-soft); border: 1px solid var(--warn); color: var(--warn); }
+.banner.safety { display: block; }
+.banner.safety[hidden] { display: none; }
+.banner.safety p { margin: 0 0 6px; }
+.banner.safety a { color: inherit; font-weight: 600; }
+.helplink { font-size: 0.82rem; font-weight: 600; color: var(--accent); margin-left: 8px; padding: 6px 2px; }
 .notes { list-style: none; margin: 12px 0 0; padding: 0; }
 .notes li { padding: 9px 0; border-top: 1px solid var(--line); font-size: 0.95rem; }
 .notes .meta { display: block; color: var(--muted); font-size: 0.82rem; }
@@ -281,7 +286,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 <body>
 <header class="top">
   <h1 id="title">Check</h1>
-  <span class="headright"><span class="unsynced" id="unsynced" hidden></span> <span class="version" id="version"></span></span>
+  <span class="headright"><span class="unsynced" id="unsynced" hidden></span> <span class="version" id="version"></span> <a class="helplink" href="rescue.html">Help</a></span>
 </header>
 
 <main>
@@ -291,6 +296,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
   </div>
   <div class="banner offline" id="offlineBanner" hidden role="status">No connection. The app is running from this device.</div>
   <div class="banner stale" id="staleBanner" hidden role="status"></div>
+  <div class="banner stale safety" id="safetyBanner" hidden role="alert"></div>
 
   <section class="panel" data-panel="check">
     <div class="banner install" id="installHint" hidden>
@@ -408,6 +414,7 @@ nav.tabs a[aria-current="page"] { color: var(--accent); border-top-color: var(--
 </nav>
 
 <script src="version.js"></script>
+<script src="js/boot.js"></script>
 <script src="config.js"></script>
 <script src="js/db.js"></script>
 <script src="js/cloud.js"></script>

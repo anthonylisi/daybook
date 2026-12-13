@@ -3,3 +3,4 @@ private/
 plan-data*
 *.plan.json
 .env*
+node_modules/

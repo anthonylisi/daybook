@@ -2,7 +2,7 @@
    All paths are relative, so the app works from any sub-path of the site. */
 // The version is written in this file on purpose. A phone decides whether an update exists by comparing
 // THIS file byte for byte, so it must change with every release. Keep it equal to version.js.
-const VERSION = '0.4.8';
+const VERSION = '0.4.9';
 
 const CACHE = 'shell-' + VERSION;
 // Keep these two equal to the values in js/guide.js. The photo store is kept across app versions.
@@ -11,7 +11,9 @@ const PHOTO_CACHE = 'guide-photos-1';
 const SHELL = [
   './',
   './index.html',
+  './rescue.html',
   './version.js',
+  './js/boot.js',
   './config.js',
   './js/db.js',
   './js/cloud.js',
@@ -50,10 +52,20 @@ self.addEventListener('message', (event) => {
   if (event.data === 'activate-update') self.skipWaiting();
 });
 
+// Each time the app is opened, this worker looks for a newer version by itself and lets a downloaded one
+// take over. It needs no help from the page, so a fault in the app cannot block an update.
+function selfUpdate() {
+  try {
+    if (self.registration.waiting) { self.registration.waiting.postMessage('activate-update'); return Promise.resolve(); }
+    return self.registration.update().catch(() => {});
+  } catch (e) { return Promise.resolve(); }
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (req.mode === 'navigate' && url.origin === self.location.origin) event.waitUntil(selfUpdate());
   // Exercise photos come from another site. Serve the copy saved on the device; fetch and keep it if missing.
   if (url.href.startsWith(PHOTO_BASE)) {
     event.respondWith(

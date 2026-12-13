@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f5f1">
+<title>Daybook: help and rescue</title>
+<!-- This page is deliberately self-contained. It shares no code with the app, so it keeps working
+     when the app does not. The only outside file it reads is config.js (the sync server address). -->
+<style>
+:root { color-scheme: light dark; --bg: #f6f5f1; --card: #fff; --ink: #1d1d1b; --muted: #66665f; --line: #dddbd3; --accent: #1f6f5c; --bad: #a3322a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #161614; --card: #20201d; --ink: #eeede8; --muted: #a3a29a; --line: #3a3a35; --accent: #6cc3ac; --bad: #ef8f86; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 32px); background: var(--bg); color: var(--ink);
+  font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin-inline: auto; }
+h1 { font-size: 1.35rem; margin: 0 0 4px; }
+h2 { font-size: 1.05rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); font-size: 0.92rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 14px 0; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0; }
+dt { color: var(--muted); } dd { margin: 0; font-weight: 600; text-align: right; }
+button, .btn { font: inherit; font-weight: 600; min-height: 46px; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--accent);
+  background: var(--accent); color: var(--bg); cursor: pointer; display: inline-block; text-decoration: none; }
+button.quiet, .btn.quiet { background: transparent; color: var(--accent); }
+button.danger { border-color: var(--bad); background: transparent; color: var(--bad); }
+button:disabled { opacity: 0.5; }
+input[type=email], input[type=password] { font: inherit; width: 100%; min-height: 46px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); margin: 0 0 8px; }
+.status { margin-top: 10px; font-size: 0.95rem; min-height: 1.3em; }
+.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<h1>Help and rescue</h1>
+<p class="muted">This page works on its own, even when the app does not. Nothing here deletes your entries.</p>
+<p><a class="btn quiet" href="./">Back to the app</a></p>
+
+<div class="card">
+  <h2>What is on this device</h2>
+  <dl>
+    <dt>Entries saved here</dt><dd id="nAll">…</dd>
+    <dt>Not yet uploaded</dt><dd id="nDirty">…</dd>
+    <dt>Signed in as</dt><dd id="who">…</dd>
+    <dt>Connection</dt><dd id="net">…</dd>
+  </dl>
+  <div class="status bad" id="dbStatus" role="status"></div>
+</div>
+
+<div class="card">
+  <h2>1. Save a copy</h2>
+  <p>Makes a file holding every entry on this device. Keep it in Files or iCloud.</p>
+  <button type="button" id="exportBtn">Export my data</button>
+  <div class="status" id="exportStatus" role="status"></div>
+</div>
+
+<div class="card">
+  <h2>2. Upload everything now</h2>
+  <p>Sends every entry that has not reached your sync account yet.</p>
+  <form id="signIn" hidden>
+    <p class="muted">Sign in first. Use the same account as in the app.</p>
+    <input type="email" id="email" autocomplete="username" placeholder="Email" required>
+    <input type="password" id="password" autocomplete="current-password" placeholder="Password" required>
+  </form>
+  <button type="button" id="uploadBtn">Upload now</button>
+  <div class="status" id="uploadStatus" role="status"></div>
+</div>
+
+<div class="card">
+  <h2>3. Reinstall the app</h2>
+  <p>Throws away the app's stored code and downloads the latest version. Your entries, sign-in and exercise photos stay. Needs a connection.</p>
+  <button type="button" id="reinstallBtn" class="quiet">Reinstall the app</button>
+  <div class="status" id="reinstallStatus" role="status"></div>
+</div>
+
+<div class="card">
+  <h2>4. Restore from a saved copy</h2>
+  <p>Loads an export file back onto this device. Entries here that are newer than the file are kept. Restored entries upload at the next sync.</p>
+  <input type="file" id="restoreFile" accept="application/json,.json">
+  <div class="status" id="restoreStatus" role="status"></div>
+</div>
+
+<script src="config.js"></script>
+<script>
+(function () {
+  'use strict';
+  var cfg = self.DAYBOOK_CONFIG || null;
+  function $(id) { return document.getElementById(id); }
+  function say(id, text, bad) { var n = $(id); n.textContent = text; n.className = 'status' + (bad ? ' bad' : ''); }
+  function errText(e) { return e && e.message ? e.message : 'unknown error'; }
+
+  /* ---------- Local database, opened without the app's code ---------- */
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      if (!('indexedDB' in self)) { reject(new Error('This browser has no local database.')); return; }
+      var req = indexedDB.open('daybook');
+      // If this fires, no database existed. Cancel, so this page never creates an empty one.
+      req.onupgradeneeded = function () { req.transaction.abort(); };
+      req.onsuccess = function () {
+        var db = req.result;
+        db.onversionchange = function () { db.close(); };
+        if (!db.objectStoreNames.contains('entries') || !db.objectStoreNames.contains('kv')) {
+          db.close(); reject(new Error('No Daybook data was found on this device.')); return;
+        }
+        resolve(db);
+      };
+      req.onerror = function () { reject(new Error('No Daybook data was found on this device.')); };
+      req.onblocked = function () { reject(new Error('Close other open copies of the app, then reload this page.')); };
+    });
+  }
+  function tx(db, store, mode, work) {
+    return new Promise(function (resolve, reject) {
+      var result, t = db.transaction(store, mode);
+      t.oncomplete = function () { resolve(result); };
+      t.onerror = t.onabort = function () { reject(t.error || new Error('Local database error.')); };
+      work(t.objectStore(store), function (v) { result = v; });
+    });
+  }
+  function allEntries(db) { return tx(db, 'entries', 'readonly', function (s, done) { var r = s.getAll(); r.onsuccess = function () { done(r.result); }; }); }
+  function kvGet(db, key) { return tx(db, 'kv', 'readonly', function (s, done) { var r = s.get(key); r.onsuccess = function () { done(r.result); }; }); }
+  function kvSet(db, key, value) { return tx(db, 'kv', 'readwrite', function (s) { s.put(value, key); }); }
+
+  function refresh() {
+    $('net').textContent = navigator.onLine ? 'Online' : 'Offline';
+    return openDb().then(function (db) {
+      return Promise.all([allEntries(db), kvGet(db, 'session')]).then(function (v) {
+        db.close();
+        $('nAll').textContent = String(v[0].length);
+        $('nDirty').textContent = String(v[0].filter(function (e) { return e.dirty === 1; }).length);
+        var s = v[1];
+        $('who').textContent = s && s.user ? s.user.email + (s.expired ? ' (sign-in expired)' : '') : 'Not signed in';
+        $('signIn').hidden = !!(s && !s.expired);
+        say('dbStatus', '');
+      });
+    }).catch(function (err) {
+      ['nAll', 'nDirty', 'who'].forEach(function (id) { $(id).textContent = '—'; });
+      say('dbStatus', errText(err), true);
+    });
+  }
+
+  /* ---------- 1. Export ---------- */
+  $('exportBtn').addEventListener('click', function () {
+    say('exportStatus', 'Preparing…');
+    var count = 0;
+    openDb().then(function (db) {
+      return allEntries(db).then(function (entries) {
+        count = entries.length;
+        var d = new Date();
+        var day = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+        var name = 'daybook-export-' + day + '.json';
+        var text = JSON.stringify({ exportedAt: d.toISOString(), app: 'rescue', entries: entries }, null, 1);
+        var done = function () { return kvSet(db, 'lastExport', Date.now()).then(function () { db.close(); }); };
+        var file = null;
+        try { file = new File([text], name, { type: 'application/json' }); } catch (e) { /* older browser */ }
+        if (/iPhone|iPad|iPod|Android/.test(navigator.userAgent) && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+          return navigator.share({ files: [file], title: name }).then(done);
+        }
+        var url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        var a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+        return done();
+      });
+    }).then(function () {
+      say('exportStatus', 'Exported ' + count + ' entries.');
+    }).catch(function (err) {
+      say('exportStatus', err && err.name === 'AbortError' ? 'Export cancelled.' : 'Export failed: ' + errText(err), !(err && err.name === 'AbortError'));
+    });
+  });
+
+  /* ---------- 2. Upload ---------- */
+  function call(path, options) {
+    var headers = { apikey: cfg.key, 'Content-Type': 'application/json' };
+    if (options.token) headers.Authorization = 'Bearer ' + options.token;
+    if (options.prefer) headers.Prefer = options.prefer;
+    return fetch(cfg.url + path, { method: 'POST', headers: headers, body: JSON.stringify(options.body), cache: 'no-store' })
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var json = null;
+          try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+          return { ok: res.ok, status: res.status, json: json };
+        });
+      }, function () { throw new Error('No connection to the sync server.'); });
+  }
+  function keep(db, json) {
+    var session = { access_token: json.access_token, refresh_token: json.refresh_token,
+      expires_at: Date.now() + (json.expires_in || 3600) * 1000, user: { id: json.user.id, email: json.user.email }, expired: false };
+    return kvSet(db, 'session', session).then(function () { return session; });
+  }
+  // A usable sign-in: the stored one, renewed if it has run out, or a fresh one from the form.
+  function token(db) {
+    return kvGet(db, 'session').then(function (s) {
+      if (s && !s.expired && s.expires_at - Date.now() > 60000) return s.access_token;
+      var renew = s && !s.expired && s.refresh_token
+        ? call('/auth/v1/token?grant_type=refresh_token', { body: { refresh_token: s.refresh_token } })
+        : Promise.resolve({ ok: false });
+      return renew.then(function (r) {
+        if (r.ok && r.json && r.json.access_token) return keep(db, r.json).then(function (n) { return n.access_token; });
+        var email = $('email').value.trim(), password = $('password').value;
+        $('signIn').hidden = false;
+        if (!email || !password) throw new Error('Sign in above, then tap Upload now again.');
+        return call('/auth/v1/token?grant_type=password', { body: { email: email, password: password } }).then(function (r2) {
+          if (!r2.ok || !r2.json || !r2.json.access_token) throw new Error('That email and password did not match.');
+          // Entries on this device belong to one account. Never upload them into a different one.
+          if (s && s.user && s.user.id !== r2.json.user.id) throw new Error('That is a different account from the one these entries belong to.');
+          $('password').value = '';
+          return keep(db, r2.json).then(function (n) { return n.access_token; });
+        });
+      });
+    });
+  }
+  function uploadAll(db, tok) {
+    return allEntries(db).then(function (entries) {
+      var dirty = entries.filter(function (e) { return e.dirty === 1; });
+      var sent = 0, kept = 0;
+      function next(from) {
+        if (from >= dirty.length) return Promise.resolve();
+        var batch = dirty.slice(from, from + 200);
+        var rows = batch.map(function (e) { return { id: e.id, kind: e.kind, day: e.day, data: e.data, updated_at: e.updated_at, deleted: e.deleted }; });
+        return call('/rest/v1/entries?on_conflict=id&select=id', { token: tok, body: rows, prefer: 'resolution=merge-duplicates,return=representation' })
+          .then(function (r) {
+            if (!r.ok) throw new Error('The sync server refused the upload (' + r.status + ').' + (r.json && r.json.message ? ' ' + r.json.message : ''));
+            var stored = {};
+            (Array.isArray(r.json) ? r.json : rows).forEach(function (x) { stored[x.id] = true; });
+            sent += batch.length;
+            // Mark as uploaded only what the server stored, and only if it was not edited meanwhile.
+            return tx(db, 'entries', 'readwrite', function (s) {
+              batch.forEach(function (e) {
+                if (!stored[e.id]) return;
+                var g = s.get(e.id);
+                g.onsuccess = function () {
+                  var cur = g.result;
+                  if (cur && cur.updated_at === e.updated_at) { cur.dirty = 0; s.put(cur); kept++; }
+                };
+              });
+            });
+          }).then(function () { say('uploadStatus', 'Uploading… ' + sent + ' of ' + dirty.length); return next(from + 200); });
+      }
+      return next(0).then(function () { return { total: dirty.length, kept: kept }; });
+    });
+  }
+  $('uploadBtn').addEventListener('click', function () {
+    if (!cfg) { say('uploadStatus', 'The sync server address could not be loaded. Export a copy instead.', true); return; }
+    $('uploadBtn').disabled = true;
+    say('uploadStatus', 'Connecting…');
+    openDb().then(function (db) {
+      return token(db).then(function (tok) { return uploadAll(db, tok); }).then(function (r) { db.close(); return r; }, function (e) { db.close(); throw e; });
+    }).then(function (r) {
+      var held = r.total - r.kept;
+      say('uploadStatus', r.total === 0 ? 'Nothing was waiting. Everything is already uploaded.'
+        : 'Uploaded ' + r.kept + ' of ' + r.total + '.' + (held ? ' ' + held + ' were already newer on the server.' : ''));
+    }).catch(function (err) { say('uploadStatus', errText(err), true); })
+      .then(function () { $('uploadBtn').disabled = false; return refresh(); });
+  });
+
+  /* ---------- 3. Reinstall the app's code (data is not touched) ---------- */
+  $('reinstallBtn').addEventListener('click', function () {
+    if (!navigator.onLine) { say('reinstallStatus', 'Connect to the internet first: the app has to be downloaded again.', true); return; }
+    $('reinstallBtn').disabled = true;
+    say('reinstallStatus', 'Removing the stored app code…');
+    var jobs = [];
+    if ('serviceWorker' in navigator) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+        return Promise.all(regs.map(function (r) { return r.unregister(); }));
+      }));
+    }
+    if ('caches' in self) {
+      jobs.push(caches.keys().then(function (keys) {
+        return Promise.all(keys.filter(function (k) { return k.indexOf('shell-') === 0; }).map(function (k) { return caches.delete(k); }));
+      }));
+    }
+    Promise.all(jobs).then(function () {
+      say('reinstallStatus', 'Done. Opening the latest version…');
+      setTimeout(function () { location.replace('./?fresh=' + Date.now()); }, 600);
+    }).catch(function (err) {
+      $('reinstallBtn').disabled = false;
+      say('reinstallStatus', 'Could not reinstall: ' + errText(err), true);
+    });
+  });
+
+  /* ---------- 4. Restore from an export file ---------- */
+  $('restoreFile').addEventListener('change', function () {
+    var file = $('restoreFile').files && $('restoreFile').files[0];
+    if (!file) return;
+    say('restoreStatus', 'Reading…');
+    file.text().then(function (text) {
+      var parsed;
+      try { parsed = JSON.parse(text); } catch (e) { throw new Error('That file is not a Daybook export.'); }
+      var list = parsed && Array.isArray(parsed.entries) ? parsed.entries : null;
+      if (!list) throw new Error('That file is not a Daybook export.');
+      var good = list.filter(function (e) { return e && typeof e.id === 'string' && typeof e.kind === 'string' && typeof e.updated_at === 'string'; });
+      if (!window.confirm('Restore ' + good.length + ' entries from this file? Newer entries on this device are kept.')) return null;
+      return openDb().then(function (db) {
+        var added = 0, kept = 0;
+        return tx(db, 'entries', 'readwrite', function (s) {
+          good.forEach(function (e) {
+            var g = s.get(e.id);
+            g.onsuccess = function () {
+              var cur = g.result;
+              if (cur && Date.parse(cur.updated_at) >= Date.parse(e.updated_at)) { kept++; return; }
+              s.put({ id: e.id, kind: e.kind, day: e.day || null, data: e.data || {}, updated_at: e.updated_at, deleted: !!e.deleted, dirty: 1 });
+              added++;
+            };
+          });
+        }).then(function () { db.close(); return { added: added, kept: kept }; });
+      });
+    }).then(function (r) {
+      if (!r) { say('restoreStatus', 'Restore cancelled.'); return; }
+      say('restoreStatus', 'Restored ' + r.added + ' entries. ' + r.kept + ' were already here and current. Open the app, or tap Upload now, to send them to your account.');
+    }).catch(function (err) { say('restoreStatus', errText(err), true); })
+      .then(function () { $('restoreFile').value = ''; return refresh(); });
+  });
+
+  window.addEventListener('online', refresh);
+  window.addEventListener('offline', refresh);
+  refresh();
+})();
+</script>
+</body>
+</html>

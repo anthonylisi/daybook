@@ -165,6 +165,15 @@
       x.title = (x.status === 'madeup' ? 'Lift made up ' : 'Lift moved to ') + dowName(x.movedTo);
     });
     var missedLifts = days.filter(function (x) { return x.type === 'lift' && x.status === 'missed'; });
+    // A missed day shows the lift that is owed now, which is not always the one planned for that day:
+    // lifts follow a fixed order, so the planned one may have been done on a later day already.
+    missedLifts.forEach(function (x) {
+      x.session = P.nextLift(plan, idx);
+      var owed = plan.sessions[x.session] || { name: x.session };
+      x.title = 'Lift missed';
+      x.lengthLabel = '';
+      x.note = 'Nothing is skipped: the next lift you do is ' + owed.name + '.';
+    });
 
     var weights = P.weekWeights(plan, n, idx);
     var prev = P.weekWeights(plan, n - 1, idx);
