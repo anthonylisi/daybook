@@ -106,6 +106,26 @@ async function start(broken, opts = {}) {
   sw.L.message({ data: 'activate-update' });
   ok(sw.posted[0] === 'skip', 'the new version takes over when told');
 
+  // a broken publish (empty or missing files) must never be installed
+  async function install(bad) {
+    const L = {}; const putKeys = []; let dropped = false;
+    const self = { location: { origin: 'https://example.test' }, addEventListener: (k, f) => { L[k] = f; }, registration: {}, clients: {} };
+    const res = (ok, n) => ({ ok, clone: () => ({ arrayBuffer: async () => new ArrayBuffer(n) }) });
+    vm.runInNewContext(shell, { self, URL, Promise, console, Error, Request: function (u) { this.url = u; },
+      caches: { open: async () => ({ put: async k => { putKeys.push(k); } }), delete: async () => { dropped = true; }, keys: async () => [], match: async () => null },
+      fetch: async r => r.url === bad.url ? res(bad.ok, bad.bytes) : res(true, 10) });
+    let p; L.install({ waitUntil: x => { p = x; } });
+    return p.then(() => ({ installed: true, putKeys, dropped }), () => ({ installed: false, putKeys, dropped }));
+  }
+  let ins = await install({ url: 'none' });
+  ok(ins.installed && ins.putKeys.length === srcs.length + 7, 'a complete download installs (' + ins.putKeys.length + ' files)');
+  ins = await install({ url: './js/app.js', ok: true, bytes: 0 });
+  ok(!ins.installed && ins.dropped, 'an empty file from the server (the v0.4.9 publish fault) stops the install; the old version stays');
+  ins = await install({ url: './', ok: true, bytes: 0 });
+  ok(!ins.installed, 'an empty main page stops the install');
+  ins = await install({ url: './js/boot.js', ok: false, bytes: 10 });
+  ok(!ins.installed, 'a missing file stops the install');
+
   /* ----- the rescue page, with no app code at all ----- */
   async function rescue(idb, opts = {}) {
     const html = read('rescue.html');

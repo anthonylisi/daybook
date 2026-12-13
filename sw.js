@@ -2,7 +2,7 @@
    All paths are relative, so the app works from any sub-path of the site. */
 // The version is written in this file on purpose. A phone decides whether an update exists by comparing
 // THIS file byte for byte, so it must change with every release. Keep it equal to version.js.
-const VERSION = '0.4.9';
+const VERSION = '0.4.10';
 
 const CACHE = 'shell-' + VERSION;
 // Keep these two equal to the values in js/guide.js. The photo store is kept across app versions.
@@ -30,10 +30,18 @@ const SHELL = [
 
 self.addEventListener('install', (event) => {
   // cache: 'reload' skips the browser's HTTP cache, so a new version never stores stale files.
+  // Every file must arrive whole. If the server hands back an error or an empty file (a broken
+  // publish), the install fails and the version already on the device stays in charge.
   event.waitUntil(
-    caches.open(CACHE).then((cache) =>
-      cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))
-    )
+    caches.open(CACHE).then((cache) => Promise.all(SHELL.map((url) =>
+      fetch(new Request(url, { cache: 'reload' })).then((res) => {
+        if (!res.ok) throw new Error('Could not download ' + url);
+        return res.clone().arrayBuffer().then((buf) => {
+          if (!buf.byteLength) throw new Error('The server sent an empty file: ' + url);
+          return cache.put(url, res);
+        });
+      })
+    ))).catch((err) => caches.delete(CACHE).then(() => { throw err; }))
   );
 });
 
