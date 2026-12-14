@@ -249,7 +249,7 @@
 
   function finishWorkout(w) {
     var data = JSON.parse(JSON.stringify(w.data));
-    data.finishedAt = Date.now();
+    data.finishedAt = data.firstFinishedAt || Date.now();
     var already = state.idx.sessions.some(function (s) { return s.day === w.day && s.data.type === 'lift'; });
     clearRest(); freeScreen();
     D.saveEntry({ id: w.id, kind: 'workout', day: w.day, data: data }).then(function () {
@@ -269,6 +269,25 @@
     var jobs = sets.map(function (s) { return D.saveEntry({ id: s.id, kind: 'set', day: s.day, data: s.data, deleted: true }); });
     jobs.push(D.saveEntry({ id: w.id, kind: 'workout', day: w.day, data: w.data, deleted: true }));
     Promise.all(jobs).then(function () { state.ex = null; state.draft = {}; return saved(); });
+  }
+
+  // Opens a finished workout again so its sets can be corrected. Its place in the week does not change.
+  function reopenWorkout(w) {
+    var data = JSON.parse(JSON.stringify(w.data));
+    data.firstFinishedAt = data.firstFinishedAt || data.finishedAt;
+    data.finishedAt = null;
+    state.summary = null; state.ex = 0; state.draft = {}; state.message = '';
+    D.saveEntry({ id: w.id, kind: 'workout', day: w.day, data: data }).then(saved).then(function () { window.scrollTo(0, 0); });
+  }
+
+  // Sets logged for the same slot under another version of the movement (say the inverted row, before
+  // switching to the dumbbell row) are replaced by the new set, not kept beside it.
+  function dropStale(w, ex, n) {
+    return Promise.all(P.setsOf(state.idx, w.id).filter(function (s) {
+      return s.data.ex === ex.id && s.data.n === n && s.data.key !== ex.key;
+    }).map(function (s) {
+      return D.saveEntry({ id: s.id, kind: 'set', day: s.day, data: s.data, deleted: true });
+    }));
   }
 
   // Removes a finished workout, its sets, and the session it recorded, so the lift sequence steps back.
@@ -435,7 +454,7 @@
       D.saveEntry({ id: have && have.id, kind: 'set', day: w.day, data: stamp({
         workout: w.id, session: w.data.session, ex: ex.id, key: ex.key, name: ex.name,
         n: n, weight: wIn ? weight : null, reps: reps, unit: ex.unit
-      }) }).then(function () {
+      }) }).then(function () { return dropStale(w, ex, n); }).then(function () {
         if (isNew) startRest(ex.rest);
         return saved();
       });
@@ -567,6 +586,7 @@
     card.appendChild(el('p', { class: 'note', text: 'Next lift in the sequence: ' + next.name + '.' }));
     card.appendChild(el('div', { class: 'actions' }, [
       el('button', { type: 'button', text: 'Close', onclick: function () { state.summary = null; render(); } }),
+      el('button', { type: 'button', class: 'quiet', text: 'Edit this workout', onclick: function () { reopenWorkout(w); } }),
       el('button', { type: 'button', class: 'quiet', text: 'Delete this workout', onclick: function () { deleteWorkout(w); } })
     ]));
     root.appendChild(card);

@@ -314,7 +314,7 @@
     }).map(function (ex, i) {
       var sets = rule.setsPerExercise ? Math.min(ex.sets, rule.setsPerExercise)
         : rule.deload ? Math.max(1, Math.ceil(ex.sets / 2)) : ex.sets;
-      var name = ex.name, usingAlt = false, inc = ex.inc, rung = null;
+      var name = ex.name, usingAlt = false, inc = ex.inc, rung = null, reps = ex.reps;
       if (ex.ladder) {
         rung = Math.min(P.ladderRung(plan, idx), plan.hingeLadder.length - 1);
         name = plan.hingeLadder[rung];
@@ -324,23 +324,24 @@
         if (pref) usingAlt = !!pref.data.useAlt;
         else if (ex.decidedBy) usingAlt = !(results && results[ex.decidedBy] === 'pass');   // no pass recorded: easier version
         if (usingAlt) { name = ex.alt; inc = ex.altInc || (/\bDB\b|goblet/i.test(ex.alt) ? 'db' : inc); }
+        if (usingAlt && ex.altReps) reps = ex.altReps;      // the other version may use a different rep target
       }
       var out = {
-        id: ex.id, key: ex.id + '|' + (ex.ladder ? name : usingAlt ? 'alt' : 'main') + '|' + ex.reps, name: name, sets: sets, reps: ex.reps, top: P.topReps(ex.reps),
+        id: ex.id, key: ex.id + '|' + (ex.ladder ? name : usingAlt ? 'alt' : 'main') + '|' + reps, name: name, sets: sets, reps: reps, top: P.topReps(reps),
         inc: inc, step: (plan.loading.increments || {})[inc] || 0,
         rest: i < 2 ? plan.rest.firstTwoLiftsSec : plan.rest.othersSec,
-        unit: /\d\s*s$/.test(ex.reps) ? 'sec' : 'reps',
+        unit: /\d\s*s$/.test(reps) ? 'sec' : 'reps',
         noWeight: inc === 'bw' || inc === 'band',
         perHand: inc === 'db',
         alt: ex.alt || null, main: ex.name, usingAlt: usingAlt,
         ladder: !!ex.ladder, rung: rung, added: !!ex.added
       };
       var paired = / \+ /.test(name);
-      if (out.noWeight && (paired || /round/i.test(ex.reps))) {
+      if (out.noWeight && (paired || /round/i.test(reps))) {
         out.roundOnly = true;                              // nothing to weigh: each round is just ticked off
       } else if (paired) {
         // Two movements done back to back: each gets its own weight, reps, history and suggestion.
-        var shared = ex.reps.replace(/\s*each\s*$/i, '');
+        var shared = reps.replace(/\s*each\s*$/i, '');
         out.title = name.replace(/\s*\(superset\)\s*$/i, '');
         out.parts = out.title.split(' + ').map(function (raw, j) {
           var m = raw.match(/^(.*?)\s*×\s*(.+)$/);
