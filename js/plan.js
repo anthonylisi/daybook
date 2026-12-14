@@ -45,23 +45,25 @@
       sets: [], workouts: [], screen: null, ladder: null, pref: {} };
     var slots = {};                                    // one set per workout, movement and set number
     entries.forEach(function (e) {
+      if (e.kind === 'set' && e.data) {
+        // The same set logged on two devices before they synced arrives twice: the latest edit wins.
+        // A deleted copy takes part too, so deleting the set does not bring an older copy back.
+        var slot = e.data.workout + '|' + e.data.key + '|' + e.data.n;
+        slots[slot] = newer(slots[slot], e);
+        return;
+      }
       if (e.deleted) return;
       if (e.kind === 'weight' || e.kind === 'drinks' || e.kind === 'dayinfo' || e.kind === 'layout') {
         idx[e.kind][e.day] = newer(idx[e.kind][e.day], e);      // one per day: the latest edit wins
       } else if (e.kind === 'session') idx.sessions.push(e);
       else if (e.kind === 'adjust') idx.adjusts.push(e);
       else if (e.kind === 'plan') idx.plan = newer(idx.plan, e);
-      else if (e.kind === 'set') {
-        // The same set logged on two devices before they synced arrives twice: the latest edit wins.
-        var slot = e.data.workout + '|' + e.data.key + '|' + e.data.n;
-        slots[slot] = newer(slots[slot], e);
-      }
       else if (e.kind === 'workout') idx.workouts.push(e);
       else if (e.kind === 'screen') idx.screen = newer(idx.screen, e);
       else if (e.kind === 'ladder') idx.ladder = newer(idx.ladder, e);
       else if (e.kind === 'pref') idx.pref[e.data.ex] = newer(idx.pref[e.data.ex], e);
     });
-    idx.sets = Object.keys(slots).map(function (k) { return slots[k]; });
+    idx.sets = Object.keys(slots).map(function (k) { return slots[k]; }).filter(function (s) { return !s.deleted; });
     return idx;
   };
 
@@ -423,19 +425,31 @@
     }).sort(function (a, b) { return a.stamp < b.stamp ? 1 : -1; });
   };
 
-  // The plan's rule: the same weight twice running without every set reaching the top of the range is a stall.
-  // Deload sessions are left out. Returns null, or { weight, times }.
+  // The plan's rule: "stalled twice at the same weight". A stall is a session at the same weight that adds no
+  // reps over the best earlier session at that weight. More reps at the same weight is progress, not a stall.
+  // Deload sessions are left out. hist is newest first. Returns null, or { weight, times }.
   P.stalled = function (plan, idx, ex, hist) {
     if (!ex.top || ex.noWeight || ex.sub) return null;
     var real = hist.filter(function (h) {
       var w = idx.workouts.filter(function (x) { return x.id === h.workout; })[0];
       return !(w && P.rule(plan, w.data.week || 1).deload);
     });
-    if (real.length < 2) return null;
-    var weight = P.working(real[0].sets).weight, times = 0;
+    if (real.length < 3) return null;
+    var weight = P.working(real[0].sets).weight;
     if (typeof weight !== 'number') return null;
+    var run = [];                                        // sessions in a row at this weight, short of the top
     for (var i = 0; i < real.length; i++) {
-      if (P.working(real[i].sets).weight !== weight || P.hitTop(ex, real[i].sets)) break;
+      var work = P.working(real[i].sets);
+      if (work.weight !== weight || P.reachedTop(ex, real[i].sets)) break;
+      var reps = work.sets.map(function (s) { return s.data.reps; });
+      run.push({ total: reps.reduce(function (a, b) { return a + b; }, 0), best: Math.max.apply(null, reps) });
+    }
+    var times = 0;
+    for (var j = 0; j < run.length - 1; j++) {
+      var earlier = run.slice(j + 1);
+      var total = Math.max.apply(null, earlier.map(function (r) { return r.total; }));
+      var best = Math.max.apply(null, earlier.map(function (r) { return r.best; }));
+      if (run[j].total > total || run[j].best > best) break;             // this session added reps
       times++;
     }
     return times >= 2 ? { weight: weight, times: times } : null;
@@ -449,10 +463,17 @@
     return { weight: top, sets: sets.filter(function (s) { return s.data.weight === top; }) };
   };
 
+  // Adding weight needs two or more sets at the heaviest weight, all at the top of the range.
   P.hitTop = function (ex, sets) {
     var work = P.working(sets).sets;
     return !!ex.top && work.length >= Math.min(ex.sets, 2) &&
       work.every(function (s) { return s.data.reps >= ex.top; });
+  };
+  // Sets that build up to one heavy set: that set reaching the top is not yet a reason to add weight,
+  // and it is not a stall either.
+  P.reachedTop = function (ex, sets) {
+    var work = P.working(sets).sets;
+    return !!ex.top && work.length >= 1 && work.every(function (s) { return s.data.reps >= ex.top; });
   };
 
   // The loading rule: every set at the top of the range last time means add weight; otherwise repeat.
@@ -468,6 +489,7 @@
     if (rule.deload) return { weight: base, why: 'Deload: same weight as last time, half the sets.' };
     if (lastWasDeload) return { weight: base, why: 'Last time was the deload: repeat that weight before adding more.' };
     if (P.hitTop(ex, last) && ex.step) return { weight: base + ex.step, why: 'Every set hit the top of the range last time: add ' + ex.step + ' lb.' };
+    if (P.reachedTop(ex, last)) return { weight: base, why: 'Repeat last time\'s top weight for every set. Your heaviest set reached the top of the range; the weight goes up once every set does.' };
     return { weight: base, why: 'Repeat last time\'s weight until every set reaches the top of the range.' };
   };
 
@@ -509,11 +531,16 @@
       change: null, rate: null, verdict: 'need-data', lastChange: null, from: null, to: null, minWeighIns: 3 };
     if (weighed.length >= 2) bw.lastChange = bw.latest.avgWeight - weighed[weighed.length - 2].avgWeight;
     // A rate is only worked out between two weeks that each have three or more weigh-ins and sit two or more weeks apart.
+    // It is the recent rate: the latest such week against the nearest one two or more weeks before it, the same
+    // window the calorie check uses, so a fast or slow fortnight is not hidden inside a long average.
     var solid = weighed.filter(function (w) { return w.weighIns >= bw.minWeighIns; });
-    if (solid.length >= 2 && solid[solid.length - 1].n - solid[0].n >= 2) {
-      bw.from = solid[0]; bw.to = solid[solid.length - 1];
-      bw.change = bw.to.avgWeight - bw.from.avgWeight;
-      bw.rate = -bw.change / (bw.to.n - bw.from.n);                      // pounds lost per week
+    bw.since = null;
+    var to = solid[solid.length - 1];
+    var back = to ? solid.filter(function (w) { return w.n <= to.n - 2; }) : [];
+    if (back.length) {
+      bw.since = solid[0]; bw.from = back[back.length - 1]; bw.to = to;
+      bw.change = to.avgWeight - bw.since.avgWeight;                     // total, since the first trusted week
+      bw.rate = (bw.from.avgWeight - to.avgWeight) / (to.n - bw.from.n); // pounds lost per week, recent
       bw.verdict = typeof bw.slow !== 'number' ? 'none' : bw.rate < bw.slow ? 'slow' : bw.rate > bw.fast ? 'fast' : 'on';
     } else if (weighed.length) bw.verdict = 'early';
     out.weight = bw;
@@ -543,46 +570,71 @@
       var w = idx.workouts.filter(function (x) { return x.id === id; })[0];
       return !!(w && P.rule(plan, w.data.week || 1).deload);
     }
-    out.lifts = order.filter(function (k) { return byKey[k]; }).map(function (k) {
+    function slotOf(s) { return legacy[s.data.key] ? legacy[s.data.key].key : s.data.key; }
+    function pointsOf(list) {                            // one point per workout, oldest first
       var byW = {};
-      byKey[k].forEach(function (s) { (byW[s.data.workout] = byW[s.data.workout] || []).push(s); });
-      var points = Object.keys(byW).map(function (wid) {
+      list.forEach(function (s) { (byW[s.data.workout] = byW[s.data.workout] || []).push(s); });
+      return Object.keys(byW).map(function (wid) {
         var own = byW[wid].filter(function (s) { return !legacy[s.data.key]; });
         var sets = (own.length ? own : byW[wid]).sort(function (a, b) { return a.data.n - b.data.n; });
         var work = P.working(sets);
         var reps = work.sets.map(function (s) { return s.data.reps; });
         var day = sets.reduce(function (m, s) { return s.day > m ? s.day : m; }, '');
-        return { workout: wid, day: day, stamp: day + sets[0].updated_at,
+        return { workout: wid, day: day, stamp: day + sets[0].updated_at, slot: slotOf(sets[0]),
           weight: work.weight, reps: reps, avgReps: average(reps), sets: sets, deload: deloadWorkout(wid), unit: sets[0].data.unit };
       }).sort(function (a, b) { return a.stamp < b.stamp ? -1 : 1; });
-      var latestKey = points[points.length - 1].sets[0].data.key;
-      var ex = legacy[latestKey] || known[latestKey] || { key: k, top: null, noWeight: false, sub: true, sets: 1 };
-      var real = points.filter(function (p) { return !p.deload; });
-      var last = real[real.length - 1] || points[points.length - 1], prev = real.length > 1 ? real[real.length - 2] : null, first = real[0] || points[0];
+    }
+    function compare(last, prev) {
       var weighted = typeof last.weight === 'number';
-      var trend = 'new';
-      if (prev) {
-        var a = weighted && typeof prev.weight === 'number' ? prev.weight : null;
-        if (a !== null && last.weight !== a) trend = last.weight > a ? 'rising' : 'down';
-        else if (a === null && weighted) trend = 'rising';
-        else if (last.avgReps > prev.avgReps) trend = 'rising';
-        else if (!weighted && last.avgReps < prev.avgReps) trend = 'down';
-        else trend = 'holding';
-        if (trend === 'holding' && weighted && P.stalled(plan, idx, ex, points.slice().reverse())) trend = 'stalled';
+      var was = weighted && typeof prev.weight === 'number' ? prev.weight : null;
+      if (was !== null && last.weight !== was) return last.weight > was ? 'rising' : 'down';
+      if (was === null && weighted) return 'rising';
+      if (last.avgReps > prev.avgReps) return 'rising';
+      if (!weighted && last.avgReps < prev.avgReps) return 'down';
+      return 'holding';
+    }
+    out.lifts = order.filter(function (k) { return byKey[k]; }).map(function (k) {
+      var points = pointsOf(byKey[k]);
+      var other = { key: k, top: null, noWeight: false, sub: true, sets: 1 };
+      var newest = points[points.length - 1];
+      var ex = known[newest.slot] || other;
+      var real = points.filter(function (p) { return !p.deload; });
+      var last = real[real.length - 1] || newest;
+      // The same movement can sit in two sessions with different rep targets (the hinge: 8-10 and 6). Each
+      // slot is judged against its own earlier sessions; the list still shows the movement as one line.
+      var bySlot = {}, pick = null;
+      byKey[k].forEach(function (s) { (bySlot[slotOf(s)] = bySlot[slotOf(s)] || []).push(s); });
+      Object.keys(bySlot).forEach(function (sk) {
+        var pts = pointsOf(bySlot[sk]).filter(function (p) { return !p.deload; });
+        if (pts.length > 1 && (!pick || pts[pts.length - 1].stamp > pick.pts[pick.pts.length - 1].stamp)) pick = { slot: sk, pts: pts };
+      });
+      var trend = 'new', downTwice = false;
+      if (pick) {
+        var q = pick.pts, a = q[q.length - 1], b = q[q.length - 2];
+        trend = compare(a, b);
+        if (trend === 'holding' && typeof a.weight === 'number' && P.stalled(plan, idx, known[pick.slot] || other, q.slice().reverse())) trend = 'stalled';
+        downTwice = trend === 'down' && q.length > 2 && compare(b, q[q.length - 3]) === 'down';
       }
-      var newest = points[points.length - 1].sets[0];
-      return { key: k, name: legacy[newest.data.key] ? legacy[newest.data.key].name : newest.data.name, points: points, sessions: points.length, weighted: weighted, trend: trend,
-        first: first, last: last, perHand: !!ex.perHand, unit: last.unit, target: ex.reps || '', other: !!ex.sub };
+      var same = real.filter(function (p) { return p.slot === last.slot; });
+      return { key: k, name: legacy[newest.sets[0].data.key] ? legacy[newest.sets[0].data.key].name : newest.sets[0].data.name,
+        points: points, sessions: points.length, weighted: typeof last.weight === 'number', trend: trend, downTwice: downTwice,
+        first: same[0] || last, last: last, perHand: !!ex.perHand, unit: last.unit, target: ex.reps || '', other: !!ex.sub };
     });
 
     // Strength while losing weight: the best sign available here that muscle is being kept.
     var judged = out.lifts.filter(function (l) { return l.trend !== 'new'; });
     var down = judged.filter(function (l) { return l.trend === 'down'; });
-    out.strength = { lifts: judged.length, rising: judged.filter(function (l) { return l.trend === 'rising'; }).length,
+    var twice = down.filter(function (l) { return l.downTwice; });
+    var rising = judged.filter(function (l) { return l.trend === 'rising'; }).length;
+    out.strength = { lifts: judged.length, rising: rising,
       holding: judged.filter(function (l) { return l.trend === 'holding' || l.trend === 'stalled'; }).length,
-      down: down.map(function (l) { return l.name; }), weightChange: bw.change, fromWeek: bw.from ? bw.from.n : null,
+      stalled: judged.filter(function (l) { return l.trend === 'stalled'; }).length,
+      down: down.map(function (l) { return l.name; }), downTwice: twice.map(function (l) { return l.name; }),
+      weightChange: bw.change, fromWeek: bw.since ? bw.since.n : null,
       // One lift or a thin weight trend proves nothing: wait for three lifts with a second session and a trusted rate.
-      verdict: judged.length < 3 || bw.change === null ? 'need-data' : bw.change >= 0 ? 'not-losing' : down.length ? 'watch' : 'keeping' };
+      // "maintenance" is the plan's own trigger: a lift down two sessions running.
+      verdict: judged.length < 3 || bw.change === null ? 'need-data' : bw.change >= 0 ? 'not-losing'
+        : twice.length ? 'maintenance' : down.length ? 'watch' : rising ? 'keeping' : 'flat' };
 
     // Hinge ladder: where you are, and the first day each rung was logged.
     var ladder = plan.hingeLadder || [];

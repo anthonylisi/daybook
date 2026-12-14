@@ -80,7 +80,7 @@ async function boot(today) {
 
   const bw = p.weight;
   ok(bw.weekly.length === 4 && Math.abs(bw.weekly[0].avgWeight - 195) < 1e-9 && Math.abs(bw.weekly[1].avgWeight - 194) < 1e-9 && bw.weekly[2].n === 4 && Math.abs(bw.weekly[2].avgWeight - 191.5) < 1e-9, 'weekly averages 195, 194, 191.5; the week with no weigh-ins is skipped');
-  ok(bw.from.n === 1 && bw.to.n === 4 && Math.abs(bw.change - (-3.5)) < 1e-9 && Math.abs(bw.rate - 3.5 / 3) < 1e-9 && bw.verdict === 'on', 'the rate runs between weeks with 3+ weigh-ins: 3.5 lb over 3 weeks, inside the 1 to 2 band');
+  ok(bw.since.n === 1 && bw.from.n === 1 && bw.to.n === 4 && Math.abs(bw.change - (-3.5)) < 1e-9 && Math.abs(bw.rate - 3.5 / 3) < 1e-9 && bw.verdict === 'on', 'the rate runs between weeks with 3+ weigh-ins: 3.5 lb over 3 weeks, inside the 1 to 2 band');
   ok(Math.abs(bw.lastChange - (-0.5)) < 1e-9 && bw.daily.length === 9, 'last change and the single readings are kept');
   const thin = P.index((await D.allEntries()).filter(e => !(e.kind === 'weight' && e.day === P.addDays(wk(4), 2))));
   const pt = P.progress(plan, thin, '2027-01-06');
@@ -113,8 +113,61 @@ async function boot(today) {
   for (const e of second) await D.saveEntry({ id: e.id, kind: 'set', day: e.day, data: Object.assign({}, e.data, { reps: third.top - 1 }) });
   idx = P.index(await D.allEntries());
   let p2 = P.progress(plan, idx, '2027-01-06');
-  ok(p2.lifts.find(l => l.name === third.name).trend === 'stalled', 'same weight twice, short of the top: stalled');
-  ok(p2.strength.verdict === 'keeping' && p2.strength.holding === 1, 'with nothing down and weight falling: keeping strength (a stall counts as holding)');
+  ok(p2.lifts.find(l => l.name === third.name).trend === 'holding', 'same weight and reps once: holding, not yet stalled');
+  for (const n of [1, 2]) await D.saveEntry({ kind: 'set', day: wk(5), data: { workout: w5, session: 'lowerA', ex: third.id, key: third.key, name: third.name, n, weight: 35, reps: third.top - 1, unit: 'reps' } });
+  idx = P.index(await D.allEntries());
+  p2 = P.progress(plan, idx, '2027-01-06');
+  ok(p2.lifts.find(l => l.name === third.name).trend === 'stalled', 'two sessions running at one weight with no added reps: stalled');
+  ok(p2.strength.verdict === 'keeping' && p2.strength.holding === 1 && p2.strength.stalled === 1, 'nothing down, two rising, weight falling: keeping strength (a stall counts as holding, and is counted)');
+
+  // ---------- made-up histories for the rules ----------
+  {
+    let clock = Date.parse('2026-12-07T08:00:00Z');
+    const at = () => new Date(clock += 60000).toISOString();
+    const E = [];
+    const weigh = lbs => lbs.forEach((lb, i) => [0, 2, 4].forEach(d => E.push({ kind: 'weight', day: P.addDays(wk(i + 1), d), data: { lb }, updated_at: at() })));
+    const sess = (week, id, list) => list.forEach(([key, name, weight, reps]) => [1, 2].forEach(n =>
+      E.push({ kind: 'set', day: P.addDays(wk(week), id.charCodeAt(0) % 5), data: { workout: id + week, key, name, n, weight, reps, unit: 'reps' }, updated_at: at() })));
+    // the recent rate: 1 lb a week for four weeks, then 3 lb a week for two
+    weigh([200, 199, 198, 197, 196, 193, 190]);
+    const day7 = P.addDays(wk(7), 5);
+    let q = P.progress(plan, P.index(E), day7);
+    ok(q.weight.from.n === 5 && q.weight.to.n === 7 && Math.abs(q.weight.rate - 3) < 1e-9 && q.weight.verdict === 'fast' && Math.abs(q.weight.change + 10) < 1e-9 && q.weight.since.n === 1,
+      'the rate is the recent one (weeks 5 to 7: 3 lb a week, too fast), not the 1.7 average since week 1');
+    // the hinge sits in two sessions with different rep targets: each is judged against itself
+    const B = P.exercises(plan, 'lowerB', P.rule(plan, 5), idx), hA = A.find(x => x.ladder), hB = B.find(x => x.ladder);
+    ok(hA && hB && hA.key !== hB.key && hA.name === hB.name, 'the hinge has one name and two slots');
+    sess(1, 'a', [[hA.key, hA.name, 50, hA.top - 1]]); sess(1, 'b', [[hB.key, hB.name, 60, 6]]);
+    sess(2, 'a', [[hA.key, hA.name, 50, hA.top - 1]]); sess(2, 'b', [[hB.key, hB.name, 65, 6]]);
+    sess(3, 'a', [[hA.key, hA.name, 50, hA.top - 1]]);
+    q = P.progress(plan, P.index(E), day7);
+    let h = q.lifts.filter(l => l.name === hA.name);
+    ok(h.length === 1 && h[0].sessions === 5 && h[0].trend === 'stalled' && h[0].first.weight === 50, 'lighter Lower A hinge after a heavier Lower B one is not "down": it is compared with the last Lower A (three alike: stalled)');
+    sess(3, 'b', [[hB.key, hB.name, 70, 6]]);
+    h = P.progress(plan, P.index(E), day7).lifts.find(l => l.name === hA.name);
+    ok(h.trend === 'rising' && h.first.weight === 60 && h.last.weight === 70, 'and Lower B\'s hinge is rising on its own history');
+    // one slot with a single session and another with one: no trend, and not labelled "1 session"
+    const lone = P.progress(plan, P.index(E.concat([
+      { kind: 'set', day: wk(1), data: { workout: 'm1', key: 'other|x', name: 'Odd lift', n: 1, weight: 10, reps: 5, unit: 'reps' }, updated_at: at() },
+      { kind: 'set', day: wk(2), data: { workout: 'm2', key: 'other2|x', name: 'Odd lift', n: 1, weight: 5, reps: 5, unit: 'reps' }, updated_at: at() }])), day7).lifts.find(l => l.name === 'Odd lift');
+    ok(lone.sessions === 2 && lone.trend === 'new', 'two slots with one session each give no trend');
+    // level lifts: no "keeping muscle" claim
+    sess(1, 'c', [[squat.key, squat.name, 135, 5], [third.key, third.name, 40, 8]]);
+    sess(2, 'c', [[squat.key, squat.name, 135, 5], [third.key, third.name, 40, 8]]);
+    q = P.progress(plan, P.index(E), day7);
+
+    const flatE = E.filter(e => !(e.kind === 'set' && e.data.key === hB.key));
+    q = P.progress(plan, P.index(flatE), day7);
+    ok(q.strength.verdict === 'flat' && q.strength.rising === 0 && q.strength.lifts === 3, 'weight falling, nothing down, nothing rising: "level", not "keeping"');
+    // down once is "watch"; down twice running is the plan's maintenance trigger
+    const downE = flatE.slice(); const push = (week, weight) => [1, 2].forEach(n => downE.push({ kind: 'set', day: P.addDays(wk(week), 3), data: { workout: 'c' + week, key: squat.key, name: squat.name, n, weight, reps: 5, unit: 'reps' }, updated_at: at() }));
+    push(3, 125);
+    q = P.progress(plan, P.index(downE), day7);
+    ok(q.strength.verdict === 'watch' && q.strength.downTwice.length === 0, 'a lift down once: watch');
+    push(4, 115);
+    q = P.progress(plan, P.index(downE), day7);
+    ok(q.strength.verdict === 'maintenance' && q.strength.downTwice[0] === squat.name, 'the same lift down twice running: the plan\'s maintenance-week rule is raised');
+  }
 
   // ---------- the page ----------
   await b.start();
@@ -125,7 +178,7 @@ async function boot(today) {
   const att = doc.querySelector('#pAttendance svg');
   ok(att && att.querySelectorAll('rect.ghost').length === 5 && att.querySelectorAll('rect.bar').length === 5 && /3\/3/.test(att.textContent), 'attendance chart: a planned outline and a done bar for each of 5 weeks');
   const wt = doc.getElementById('pWeight');
-  ok(/191 lb/.test(wt.querySelector('.stat').textContent) && /−3\.5 lb from week 1 to week 4: 1\.2 lb lost per week/.test(wt.textContent) && /You are inside it/.test(wt.textContent), 'weight card: latest average, change and rate against the band');
+  ok(/191 lb/.test(wt.querySelector('.stat').textContent) && /−3\.5 lb since week 1\. Recent rate, week 1 to week 4: 1\.2 lb lost per week/.test(wt.textContent) && /You are inside it/.test(wt.textContent), 'weight card: latest average, change and rate against the band');
   ok(/rests on 1 weigh-in/.test(wt.textContent), 'a thin weekly average is flagged');
   ok(wt.querySelectorAll('svg circle.pt').length === 4 && wt.querySelectorAll('svg circle.day').length === 9 && wt.querySelectorAll('svg polyline.ln').length === 1, 'weight chart: 4 weekly points, 9 single readings, one line');
   const bad = [...doc.querySelectorAll('svg *')].filter(n => [...n.attributes].some(a => /NaN|Infinity|undefined/.test(a.value)));
@@ -134,6 +187,7 @@ async function boot(today) {
   ok(lifts.length === p2.lifts.length && /145 lb × /.test(lifts[0].textContent) && /from 135 lb \(\+10\)/.test(lifts[0].textContent) && /Rising/.test(lifts[0].textContent), 'lifts list: squat at 145, up 10, rising');
   ok(lifts.some(l => /Stalled/.test(l.textContent)) && lifts.some(l => /Leg press/.test(l.textContent) && /1 session/.test(l.textContent)), 'stalled and one-session lifts are labelled');
   ok(lifts[0].querySelectorAll('li').length === 3, 'each lift opens to every session');
+  ok(/1 lift flagged as stalled: tell Claude/.test(doc.getElementById('pStrength').textContent) && !/pattern of losing fat/.test(text), 'the strength card names the stall and no longer claims a pattern');
   const dr = doc.getElementById('pDrinks');
   ok(/2 of 6 this week/.test(dr.textContent) && /1 week over the cap/.test(dr.textContent) && dr.querySelectorAll('rect.over').length === 1 && dr.querySelector('line.cap'), 'drinks: this week, weeks over, the cap line, and the over-cap bar marked');
   ok(/Average workout42 min over 3 workouts/.test(doc.getElementById('pOther').textContent) && /1 workout left out/.test(doc.getElementById('pOther').textContent) && /Ladder rung/.test(doc.getElementById('pOther').textContent), 'ladder and workout length shown');

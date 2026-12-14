@@ -97,9 +97,16 @@
     }
     var counts = s.rising + ' rising, ' + s.holding + ' holding, ' + s.down.length + ' down';
     var lost = 'Weight is ' + (s.weightChange < 0 ? 'down ' : 'up ') + num(Math.abs(s.weightChange)) + ' lb since week ' + s.fromWeek;
+    var stuck = s.stalled ? ' ' + plural(s.stalled, 'lift') + ' flagged as stalled: tell Claude, and that lift\'s scheme changes.' : '';
     if (s.verdict === 'keeping') {
       card.appendChild(el('p', { class: 'stat', text: 'Holding your strength' }));
-      card.appendChild(el('p', { text: lost + ', and no lift has gone down (' + counts + '). That is the pattern of losing fat while keeping muscle.' }));
+      card.appendChild(el('p', { text: lost + ', no lift has gone down and ' + s.rising + (s.rising === 1 ? ' is' : ' are') + ' rising (' + counts + '). That is the best sign this page has that muscle is being kept; it is a sign, not a measurement.' + stuck }));
+    } else if (s.verdict === 'flat') {
+      card.appendChild(el('p', { class: 'stat', text: 'Lifts are level' }));
+      card.appendChild(el('p', { text: lost + '. No lift is down, and none is rising (' + counts + '). Your plan counts holding your numbers while the scale drops as success; it is weaker evidence than rising lifts.' + stuck }));
+    } else if (s.verdict === 'maintenance') {
+      card.appendChild(el('p', { class: 'stat', text: 'Down twice running: ' + s.downTwice.join(', ') }));
+      card.appendChild(el('p', { class: 'note warn', text: lost + ' (' + counts + '). Your plan\'s rule: if lifts drop two weeks running, eat at maintenance for one week, train as normal, then resume. Check the entries are right, then tell Claude before changing anything.' }));
     } else if (s.verdict === 'watch') {
       card.appendChild(el('p', { class: 'stat', text: 'Watch ' + plural(s.down.length, 'lift') }));
       card.appendChild(el('p', { text: lost + ' (' + counts + '). Down last session: ' + s.down.join(', ') + '. One off day is normal; the same lift down twice is the signal to look at sleep, protein and how fast the weight is coming off.' }));
@@ -131,13 +138,13 @@
     card.appendChild(el('p', { class: 'stat', text: num(bw.latest.avgWeight) + ' lb' }));
     var line = 'Week ' + bw.latest.n + ' average, from ' + plural(bw.latest.weighIns, 'weigh-in') + '.';
     if (bw.change !== null) {
-      line += ' ' + signed(bw.change) + ' lb from week ' + bw.from.n + ' to week ' + bw.to.n + ': ' + (bw.rate >= 0 ? num(bw.rate) + ' lb lost per week' : num(-bw.rate) + ' lb gained per week') + '.';
+      line += ' ' + signed(bw.change) + ' lb since week ' + bw.since.n + '. Recent rate, week ' + bw.from.n + ' to week ' + bw.to.n + ': ' + (bw.rate >= 0 ? num(bw.rate) + ' lb lost per week' : num(-bw.rate) + ' lb gained per week') + '.';
     } else if (bw.lastChange !== null) {
       line += ' ' + signed(bw.lastChange) + ' lb against the last week you weighed in.';
     }
     card.appendChild(el('p', { text: line }));
     if (bw.verdict === 'early') {
-      card.appendChild(el('p', { class: 'note', text: 'No rate yet. It is worked out between two weeks, two or more weeks apart, that each have three or more weigh-ins.' }));
+      card.appendChild(el('p', { class: 'note', text: 'No rate yet. It is worked out between your latest week with three or more weigh-ins and one like it two or more weeks earlier.' }));
     } else if (bw.verdict !== 'none') {
       var band = 'Your plan aims for ' + bw.slow + ' to ' + bw.fast + ' lb per week.';
       card.appendChild(el('p', { class: 'note' + (bw.verdict === 'on' ? '' : ' warn'), text:
@@ -162,9 +169,9 @@
   function liftsCard(p) {
     var card = el('div', { class: 'card', id: 'pLifts' }, [el('h2', { text: 'Lifts' })]);
     if (!p.lifts.length) { card.appendChild(el('p', { text: 'No sets logged yet.' })); return card; }
-    card.appendChild(el('p', { text: 'Heaviest weight used each session. Rising means more weight, or more reps at the same weight, than the session before. Tap a lift for every session.' }));
+    card.appendChild(el('p', { text: 'Heaviest weight used each session. Rising means more weight, or more reps at the same weight, than the last time you did it in the same session. Stalled means two sessions running at one weight with no added reps. Tap a lift for every session.' }));
     p.lifts.forEach(function (l) {
-      var t = TREND[l.trend];
+      var t = l.trend === 'new' && l.sessions > 1 ? ['No trend yet', 'plain'] : TREND[l.trend];
       var now = l.weighted ? num(l.last.weight) + ' lb × ' + l.last.reps.join(', ') : l.last.reps.join(', ') + (l.unit === 'sec' ? ' s' : ' reps');
       var from = l.sessions > 1 && l.weighted && typeof l.first.weight === 'number' && l.first.weight !== l.last.weight
         ? ' · from ' + num(l.first.weight) + ' lb (' + signed(l.last.weight - l.first.weight) + ')' : '';

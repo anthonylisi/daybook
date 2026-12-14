@@ -32,16 +32,28 @@
   applySound();
 
   var audio = null;
-  function primeSound() {                       // must be called from a tap for the phone to allow sound later
+  // After a call, an alarm or a locked screen the phone can leave sound "interrupted" rather than "suspended".
+  // Anything other than running is asked to start again; the phone allows that on the next tap at the latest.
+  function wakeSound() {
     try {
-      if (!audio) { var A = self.AudioContext || self.webkitAudioContext; if (A) audio = new A(); }
-      if (audio && audio.state === 'suspended') audio.resume();
+      if (!audio || audio.state === 'running' || audio.state === 'closed') return;
+      var p = audio.resume();
+      if (p && p.catch) p.catch(function () {});
     } catch (e) {}
   }
+  function primeSound() {                       // must be called from a tap for the phone to allow sound later
+    try {
+      if (!audio || audio.state === 'closed') { var A = self.AudioContext || self.webkitAudioContext; audio = A ? new A() : null; }
+      wakeSound();
+    } catch (e) {}
+  }
+  document.addEventListener('touchend', wakeSound, true);
+  document.addEventListener('click', wakeSound, true);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') wakeSound(); });
   function beep() {
     try {
       if (!audio) return;
-      if (audio.state === 'suspended') audio.resume();
+      wakeSound();
       [[0, 880], [0.32, 880], [0.64, 1175]].forEach(function (p) {       // three short tones, the last one higher
         var at = audio.currentTime + p[0];
         var o = audio.createOscillator(), g = audio.createGain();
@@ -445,9 +457,8 @@
       card.appendChild(el('p', { class: 'today', text: 'Today: ' + tag + (u.hint.weight !== null
         ? fmtW(u.hint.weight) + each + ' × ' + u.ex.reps
         : 'find your working weight, ' + u.ex.reps + ' reps') }));
-      if (u.stall && !rule.deload) card.appendChild(el('p', { class: 'note warn stall', text: tag + 'Stalled: ' + fmtW(u.stall.weight) + ' lb ' +
-        (u.stall.times === 2 ? 'twice' : u.stall.times + ' times') + ' running without every set reaching ' + u.ex.top +
-        '. Your plan says to change this lift\'s scheme now, not to keep repeating it.' }));
+      if (u.stall && !rule.deload) card.appendChild(el('p', { class: 'note warn stall', text: tag + 'Stalled: ' + fmtW(u.stall.weight) + ' lb for ' +
+        u.stall.times + ' sessions running with no added reps. Your plan\'s rule: tell Claude, and this lift\'s scheme changes. Train it as written today.' }));
     });
     if (ex.parts) card.appendChild(el('p', { class: 'note', text: 'Do both movements back to back, then rest. Each has its own weight.' }));
     var firstTime = '';

@@ -15,7 +15,8 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
   // a fake sound system that counts tones
   let tones = 0;
   const node = () => ({ connect() {}, start() { tones++; }, stop() {}, frequency: {}, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } });
-  w.AudioContext = function () { return { state: 'running', currentTime: 0, destination: {}, resume() {}, createOscillator: node, createGain: node }; };
+  let resumes = 0, ctx = null;
+  w.AudioContext = function () { return (ctx = { state: 'running', currentTime: 0, destination: {}, resume() { resumes++; this.state = 'running'; return Promise.resolve(); }, createOscillator: node, createGain: node }); };
   Object.defineProperty(w.navigator, 'audioSession', { value: { type: 'auto' }, configurable: true });
   const errors = []; w.addEventListener('error', e => errors.push(e.message));
   for (const f of ['js/db.js', 'js/cloud.js', 'js/plan.js']) w.eval(fs.readFileSync(path.join(app, f), 'utf8'));
@@ -36,15 +37,42 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
     for (const n of [1, 2, 3]) await D.saveEntry({ kind: 'set', day, data: { workout: id, session: s, ex: sq.id, key: sq.key, name: sq.name, n, weight: 135, reps: sq.top - 2, unit: 'reps' } });
     for (const n of [1, 2, 3]) await D.saveEntry({ kind: 'set', day, data: { workout: id, session: s, ex: second.id, key: second.key, name: second.name, n, weight: 40, reps: second.top, unit: 'reps' } });
   }
+  // a third, earlier session at the same squat weight and reps (no session entry, so the lift order is unchanged)
+  {
+    await D.saveEntry({ kind: 'workout', day: '2026-12-14', data: { session: 'lowerA', week: 2, startedAt: 1, finishedAt: 2 } });
+    const id = (await D.allEntries()).filter(x => x.kind === 'workout' && x.day === '2026-12-14')[0].id;
+    for (const n of [1, 2, 3]) await D.saveEntry({ kind: 'set', day: '2026-12-14', data: { workout: id, session: 'lowerA', ex: sq.id, key: sq.key, name: sq.name, n, weight: 135, reps: sq.top - 2, unit: 'reps' } });
+  }
   // remove the last non-lowerA session so that Lower A is next: 4 lifts done -> sequence position 0
   const sess = (await D.allEntries()).filter(e => e.kind === 'session' && e.day === '2026-12-31')[0];
   await D.saveEntry({ id: sess.id, kind: 'session', day: sess.day, data: sess.data, deleted: true });
 
   idx = P.index(await D.allEntries());
   const hist = P.history(idx, sq.key, null);
-  ok(hist.length === 2 && hist[0].day === '2026-12-31' && hist[1].day === '2026-12-21' && hist[0].sets.length === 3, 'history lists both earlier sessions, newest first');
+  ok(hist.length === 3 && hist[0].day === '2026-12-31' && hist[1].day === '2026-12-21' && hist[0].sets.length === 3, 'history lists the earlier sessions, newest first');
   const st = P.stalled(plan, idx, sq, hist);
-  ok(st && st.weight === 135 && st.times === 2, 'the same weight twice without reaching the top is a stall');
+  ok(st && st.weight === 135 && st.times === 2, 'two sessions running at one weight with no added reps is a stall');
+  ok(P.stalled(plan, idx, sq, hist.slice(0, 2)) === null, 'one session with no added reps is not yet a stall');
+  // made-up histories, newest first: each session is a list of [weight, reps]
+  const H = (...ss) => ss.map((sets, i) => ({ workout: 'x' + i, sets: sets.map(([weight, reps], n) => ({ data: { weight, reps, n: n + 1 } })) }));
+  const t = sq.top, three = (wt, r) => [[wt, r], [wt, r], [wt, r]];
+  ok(P.stalled(plan, idx, sq, H(three(135, t - 1), three(135, t - 2), three(135, t - 2))) === null, 'more reps at the same weight is progress, not a stall');
+  ok(P.stalled(plan, idx, sq, H([[135, t - 1], [135, t - 2], [135, t - 2]], three(135, t - 2), three(135, t - 2))) === null, 'one extra rep on one set counts as added reps');
+  ok(P.stalled(plan, idx, sq, H(three(135, t - 2), three(135, t - 1), three(135, t - 2), three(135, t - 2))) === null, 'a dip after a gain is one session without added reps, not two');
+  const s4 = P.stalled(plan, idx, sq, H(three(135, t - 2), three(135, t - 2), three(135, t - 1), three(135, t - 2)));
+  ok(s4 && s4.times === 2, 'two sessions below the earlier best are a stall');
+  const ramp = [[95, t], [115, t], [135, t]];
+  ok(P.stalled(plan, idx, sq, H(ramp, ramp, ramp)) === null, 'building up to one heavy set that reaches the top is never a stall');
+  const rs = P.suggest(sq, ramp.map(([weight, reps], n) => ({ data: { weight, reps, n: n + 1 } })), P.rule(plan, 5), false);
+  ok(rs.weight === 135 && /top weight for every set/.test(rs.why), 'and the advice is to do every set at that weight, not to add more');
+  // a set stored twice: deleting it must not bring the older copy back
+  {
+    const mk = (id, at, deleted) => ({ id, kind: 'set', day: '2026-12-14', updated_at: at, deleted: !!deleted, data: { workout: 'tw', key: 'k', n: 1, weight: 25, reps: 8 } });
+    ok(P.index([mk('a', '2026-12-14T10:00:00.000Z'), mk('b', '2026-12-14T10:00:01.000Z')]).sets.length === 1, 'a set stored twice counts once');
+    ok(P.index([mk('a', '2026-12-14T10:00:00.000Z'), mk('b', '2026-12-14T10:05:00.000Z', true)]).sets.length === 0, 'deleting it does not bring the older copy back');
+    const again = P.index([mk('a', '2026-12-14T10:00:00.000Z'), mk('b', '2026-12-14T10:05:00.000Z', true), mk('c', '2026-12-14T10:06:00.000Z')]).sets;
+    ok(again.length === 1 && again[0].id === 'c', 'logging the set again after deleting it shows the new one');
+  }
   ok(P.stalled(plan, idx, second, P.history(idx, second.key, null)) === null, 'a lift that reached the top is not stalled');
   ok(P.stalled(plan, idx, sq, hist.slice(0, 1)) === null, 'one session is never a stall');
 
@@ -64,6 +92,12 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
   ok(/Rest timer sound/.test(text()) && btn(/^Test the beep$/), 'the home screen has a sound card with a test button');
   await click(/^Test the beep$/);
   ok(tones === 3, 'the beep is three tones (' + tones + ')');
+  ctx.state = 'interrupted'; resumes = 0;                // what an iPhone leaves behind after a call or a locked screen
+  await click(/^Test the beep$/);
+  ok(resumes >= 1 && ctx.state === 'running' && tones === 6, 'after an interruption the sound is started again and the beep plays');
+  ctx.state = 'interrupted'; resumes = 0;
+  w.document.body.dispatchEvent(new w.Event('click', { bubbles: true }));
+  ok(resumes === 1, 'any tap restarts interrupted sound');
   ok(btn(/^Sound on silent: Off$/) && w.navigator.audioSession.type === 'auto', 'sound on silent starts off');
   await click(/^Sound on silent: Off$/);
   ok(btn(/^Sound on silent: On$/) && w.navigator.audioSession.type === 'playback' && w.localStorage.getItem('daybook.loud') === '1', 'turning it on asks the phone to play through the silent switch, and is remembered');
@@ -75,12 +109,12 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
   ok(new RegExp(sq.name).test(root.querySelector('.ex h2').textContent), 'walkthrough opens on the first exercise');
   const today = root.querySelector('.ex p.today');
   ok(today && today.textContent === 'Today: 135 lb × ' + sq.reps, 'the target line states today\'s weight and reps (' + (today && today.textContent) + ')');
-  ok(/Stalled: 135 lb twice running/.test(text()) && /change this lift's scheme/.test(text()), 'the stall flag shows');
+  ok(/Stalled: 135 lb for 2 sessions running with no added reps/.test(text()) && /tell Claude/.test(text()) && !/scheme now/.test(text()), 'the stall flag shows, in the plan\'s own words');
   ok(/Last time \(/.test(text()), 'the last-time line is still there');
   ok(!root.querySelector('.hist'), 'history is closed to begin with');
   await click(/^History$/);
   const rows = [...root.querySelectorAll('.hist li')].map(x => x.textContent);
-  ok(rows.length === 2 && /135 lb × /.test(rows[0]) && /31/.test(rows[0]) && /21/.test(rows[1]), 'History lists the two sessions with weight and reps (' + rows.join(' | ') + ')');
+  ok(rows.length === 3 && /135 lb × /.test(rows[0]) && /31/.test(rows[0]) && /21/.test(rows[1]), 'History lists the sessions with weight and reps (' + rows.join(' | ') + ')');
   await click(/^History$/);
   ok(!root.querySelector('.hist'), 'tapping History again closes it');
   await click(/^Next/);
@@ -103,7 +137,7 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
     'sets save under the new name, with or without a weight');
   ok(text().match(/(\d+) of (\d+) sets/)[1] === '2' && text().match(/(\d+) of (\d+) sets/)[2] === total[2], 'they count toward the workout\'s sets');
   idx = P.index(await D.allEntries());
-  ok(P.history(idx, sq.key, null).length === 2, 'the planned lift\'s history is not touched');
+  ok(P.history(idx, sq.key, null).length === 3, 'the planned lift\'s history is not touched');
   for (let i = 0; i < 12 && !btn(/^Finish workout$/); i++) await click(/^Next/);
   await click(/^Finish workout$/);
   ok(/Leg press: 200 × 12, 15/.test(text()), 'the summary lists it by name (' + (text().match(/Leg press[^.]*/) || [''])[0].slice(0, 40) + ')');
