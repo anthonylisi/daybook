@@ -13,7 +13,7 @@
   $('version').textContent = 'v' + (self.APP_VERSION || '?');
 
   /* ---------- Tabs ---------- */
-  var TITLES = { check: 'Check', week: 'Week', workout: 'Workout' };
+  var TITLES = { check: 'Check', week: 'Week', workout: 'Workout', progress: 'Progress' };
   function showTab() {
     var name = location.hash.slice(1);
     if (!TITLES[name]) name = 'week';

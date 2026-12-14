@@ -5,7 +5,7 @@
   var D = self.Daybook, P = D.Plan, el = D.el;
   var root = document.getElementById('workoutRoot');
   var state = { idx: null, plan: null, session: null, ex: null, draft: {}, deferred: false,
-                summary: null, skipScreen: false, screenDraft: null, message: '' };
+                summary: null, skipScreen: false, screenDraft: null, message: '', history: false, subForm: false };
 
   function today() { return D.localDay(); }
   function fmtW(n) { return (Math.round(n * 10) / 10).toString(); }
@@ -25,6 +25,12 @@
   function startRest(seconds) { rest.end = Date.now() + seconds * 1000; rest.total = seconds; rest.beeped = false; keepRest(); }
   function clearRest() { rest.end = 0; rest.beeped = true; keepRest(); }
 
+  // A phone on silent mutes the beep unless the page asks to play like a music app does.
+  var loud = false;
+  try { loud = localStorage.getItem('daybook.loud') === '1'; } catch (e) {}
+  function applySound() { try { if (navigator.audioSession) navigator.audioSession.type = loud ? 'playback' : 'auto'; } catch (e) {} }
+  applySound();
+
   var audio = null;
   function primeSound() {                       // must be called from a tap for the phone to allow sound later
     try {
@@ -35,11 +41,15 @@
   function beep() {
     try {
       if (!audio) return;
-      var o = audio.createOscillator(), g = audio.createGain();
-      o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
-      g.gain.setValueAtTime(0.25, audio.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.6);
-      o.start(); o.stop(audio.currentTime + 0.6);
+      if (audio.state === 'suspended') audio.resume();
+      [[0, 880], [0.32, 880], [0.64, 1175]].forEach(function (p) {       // three short tones, the last one higher
+        var at = audio.currentTime + p[0];
+        var o = audio.createOscillator(), g = audio.createGain();
+        o.frequency.value = p[1]; o.connect(g); g.connect(audio.destination);
+        g.gain.setValueAtTime(0.6, at);
+        g.gain.exponentialRampToValueAtTime(0.001, at + 0.28);
+        o.start(at); o.stop(at + 0.3);
+      });
     } catch (e) {}
   }
   function clockText(ms) {
@@ -192,7 +202,33 @@
       root.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: 'quiet', text: 'Redo the movement screen',
         onclick: function () { state.screenDraft = null; state.redoScreen = true; root.insertBefore(screenCard(), root.firstChild); } })]));
     }
+    root.appendChild(soundCard());
     root.appendChild(stopCard());
+  }
+
+  /* ---------- The rest-over beep ---------- */
+  function soundCard() {
+    var status = el('p', { class: 'note', role: 'status', text: '' });
+    var kids = [el('summary', { text: 'Rest timer sound' }),
+      el('p', { class: 'note', text: 'Three short tones play when a rest ends, while the app is open on screen. A locked phone stays quiet.' })];
+    var buttons = [el('button', { type: 'button', class: 'quiet', text: 'Test the beep', onclick: function () {
+      primeSound(); beep();
+      status.textContent = 'Played. If you heard nothing, check the volume' + (loud ? '.' : ' and the silent switch.');
+    } })];
+    if (navigator.audioSession) {
+      buttons.push(el('button', { type: 'button', class: 'quiet', 'aria-pressed': String(loud),
+        text: 'Sound on silent: ' + (loud ? 'On' : 'Off'), onclick: function () {
+          loud = !loud;
+          try { localStorage.setItem('daybook.loud', loud ? '1' : '0'); } catch (e) {}
+          applySound(); render();
+        } }));
+      kids.push(el('p', { class: 'note', text: 'Sound on silent lets the beep play with the silent switch on. It may pause music from another app: test it once with your music playing.' }));
+    } else {
+      kids.push(el('p', { class: 'note', text: 'With the phone on silent the beep is muted; the timer still turns green.' }));
+    }
+    kids.push(el('div', { class: 'actions' }, buttons));
+    kids.push(status);
+    return el('details', { class: 'card plain' }, kids);
   }
 
   /* ---------- The one-time movement screen ---------- */
@@ -241,7 +277,7 @@
   /* ---------- Starting, finishing, discarding ---------- */
   function startWorkout(sessionId, n) {
     primeSound();
-    state.ex = 0; state.draft = {}; state.message = '';
+    state.ex = 0; state.draft = {}; state.message = ''; state.history = false; state.subForm = false;
     clearRest();
     D.saveEntry({ kind: 'workout', day: today(), data: stamp({ session: sessionId, week: n, startedAt: Date.now(), finishedAt: null }) })
       .then(saved).then(function () { window.scrollTo(0, 0); });
@@ -302,12 +338,59 @@
     Promise.all(jobs).then(function () { state.summary = null; return saved(); });
   }
 
+  // "Did something else": the slot is logged under the movement actually done, for this workout only.
+  function setSub(w, ex, name) {
+    var data = JSON.parse(JSON.stringify(w.data));
+    data.subs = data.subs || {};
+    var jobs = [];
+    if (name) data.subs[ex.id] = { name: name };
+    else {
+      delete data.subs[ex.id];
+      jobs = P.setsOf(state.idx, w.id, ex.key).map(function (s) {
+        return D.saveEntry({ id: s.id, kind: 'set', day: s.day, data: s.data, deleted: true });
+      });
+    }
+    state.subForm = false; state.history = false; state.message = '';
+    return Promise.all(jobs).then(function () {
+      return D.saveEntry({ id: w.id, kind: 'workout', day: w.day, data: data });
+    }).then(saved);
+  }
+  function subForm(w, ex) {
+    var names = {};
+    state.idx.sets.forEach(function (s) { if (/^other\|/.test(s.data.key || '')) names[s.data.name] = 1; });
+    var listId = 'subNames';
+    var input = el('input', { type: 'text', id: 'subName', maxlength: '60', autocomplete: 'off', list: listId, placeholder: 'e.g. Lat pulldown' });
+    var status = el('div', { class: 'status', role: 'status' });
+    return el('div', { class: 'subform' }, [
+      el('label', { class: 'field', for: 'subName', text: 'What did you do in place of ' + (ex.title || ex.name) + '?' }),
+      input,
+      el('datalist', { id: listId }, Object.keys(names).sort().map(function (n) { return el('option', { value: n }); })),
+      el('p', { class: 'note', text: 'Today only. It is logged under its own name and keeps its own history; the plan does not change.' }),
+      el('div', { class: 'actions' }, [
+        el('button', { type: 'button', text: 'Use this', onclick: function () {
+          var name = input.value.trim().replace(/\s+/g, ' ');
+          if (!name) { status.textContent = 'Type the movement first.'; return; }
+          setSub(w, ex, name);
+        } }),
+        el('button', { type: 'button', class: 'quiet', text: 'Cancel', onclick: function () { state.subForm = false; render(); } })
+      ]),
+      status
+    ]);
+  }
+  function setsText(sets) {
+    var first = sets[0].data.weight;
+    var same = sets.every(function (x) { return x.data.weight === first; });
+    var unit = sets[0].data.unit === 'sec' ? ' s' : '';
+    if (same) return (typeof first === 'number' ? fmtW(first) + ' lb × ' : '') + sets.map(function (x) { return x.data.reps; }).join(', ') + unit;
+    return sets.map(function (x) { return (typeof x.data.weight === 'number' ? fmtW(x.data.weight) + ' × ' : '') + x.data.reps; }).join(', ') + unit;
+  }
+
   /* ---------- The walkthrough ---------- */
   function renderWorkout(w) {
     var plan = state.plan, idx = state.idx;
     var rule = P.rule(plan, w.data.week || week());
     var s = plan.sessions[w.data.session];
-    var list = P.exercises(plan, w.data.session, rule, idx);
+    var list = P.exercises(plan, w.data.session, rule, idx, w.data.subs);
 
     if (state.ex === null) {                       // resuming: go to the first exercise with sets left
       state.ex = 0;
@@ -323,7 +406,9 @@
       var last = P.lastSets(idx, u.key, w.id, u.legacyKey);
       var lastWorkout = last.length ? idx.workouts.filter(function (x) { return x.id === last[0].data.workout; })[0] : null;
       var lastWasDeload = !!(lastWorkout && P.rule(plan, lastWorkout.data.week || 1).deload);
-      return { ex: u, logged: P.setsOf(idx, w.id, u.key), last: last, hint: P.suggest(u, last, rule, lastWasDeload) };
+      var hist = P.history(idx, u.key, w.id, u.legacyKey);
+      return { ex: u, logged: P.setsOf(idx, w.id, u.key), last: last, hist: hist, stall: P.stalled(plan, idx, u, hist),
+        hint: P.suggest(u, last, rule, lastWasDeload) };
     });
     var logged = units[0].logged;
     var doneHere = P.doneSets(idx, w.id, ex);
@@ -342,11 +427,28 @@
     var card = el('div', { class: 'card ex' }, [
       el('div', { class: 'exhead' }, [
         el('h2', { text: ex.title || ex.name }),
-        el('button', { type: 'button', class: 'quiet howto', text: 'How to', onclick: function () { D.Guide.open(ex.name); } })
+        el('div', { class: 'exbtns' }, [
+          ex.sub ? null : el('button', { type: 'button', class: 'quiet howto', text: 'How to', onclick: function () { D.Guide.open(ex.name); } }),
+          ex.roundOnly ? null : el('button', { type: 'button', class: 'quiet howto', 'aria-expanded': String(state.history), text: 'History',
+            onclick: function () { state.history = !state.history; render(); } })
+        ])
       ]),
-      el('p', { class: 'target', text: ex.parts ? ex.sets + ' rounds × ' + ex.reps
+      el('p', { class: 'target', text: ex.sub ? ex.sets + (ex.sets === 1 ? ' set' : ' sets') + ' · in place of ' + ex.planned
+        : ex.parts ? ex.sets + ' rounds × ' + ex.reps
         : ex.roundOnly ? ex.sets + ' rounds' : ex.sets + ' × ' + ex.reps })
     ]);
+    // What to load today, stated outright, with a flag when the lift has stopped moving.
+    units.forEach(function (u) {
+      if (ex.roundOnly || u.ex.noWeight || ex.sub) return;
+      var tag = ex.parts ? u.ex.name + ': ' : '';
+      var each = u.ex.perHand ? ' lb each' : ' lb';
+      card.appendChild(el('p', { class: 'today', text: 'Today: ' + tag + (u.hint.weight !== null
+        ? fmtW(u.hint.weight) + each + ' × ' + u.ex.reps
+        : 'find your working weight, ' + u.ex.reps + ' reps') }));
+      if (u.stall && !rule.deload) card.appendChild(el('p', { class: 'note warn stall', text: tag + 'Stalled: ' + fmtW(u.stall.weight) + ' lb ' +
+        (u.stall.times === 2 ? 'twice' : u.stall.times + ' times') + ' running without every set reaching ' + u.ex.top +
+        '. Your plan says to change this lift\'s scheme now, not to keep repeating it.' }));
+    });
     if (ex.parts) card.appendChild(el('p', { class: 'note', text: 'Do both movements back to back, then rest. Each has its own weight.' }));
     var firstTime = '';
     units.forEach(function (u) {
@@ -361,6 +463,19 @@
       if (u.hint.why) card.appendChild(el('p', { class: 'note', text: tag + u.hint.why }));
     });
     if (firstTime && !ex.roundOnly) card.appendChild(el('p', { class: 'note', text: firstTime }));
+    if (state.history && !ex.roundOnly) {
+      var box = el('div', { class: 'hist' }, [el('h3', { text: 'Last five sessions' })]);
+      units.forEach(function (u) {
+        if (ex.parts) box.appendChild(el('p', { class: 'histname', text: u.ex.name }));
+        if (!u.hist.length) { box.appendChild(el('p', { class: 'note', text: 'Nothing logged before today.' })); return; }
+        var ul = el('ul', { class: 'rows' });
+        u.hist.slice(0, 5).forEach(function (h) {
+          ul.appendChild(el('li', {}, [el('span', { class: 'label', text: dayLabel(h.day) }), el('span', { class: 'value', text: setsText(h.sets) })]));
+        });
+        box.appendChild(ul);
+      });
+      card.appendChild(box);
+    }
 
     for (var n = 1; n <= ex.sets; n++) {
       card.appendChild(ex.parts ? roundRow(w, ex, n, units)
@@ -369,14 +484,26 @@
     }
     if (state.message) card.appendChild(el('div', { class: 'status', role: 'status', text: state.message }));
 
+    var swaps = [];
     if (ex.alt) {
-      card.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: 'quiet',
+      swaps.push(el('button', { type: 'button', class: 'quiet',
         text: ex.usingAlt ? 'Switch to: ' + ex.main : 'Use the easier version: ' + ex.alt,
         onclick: function () {
           var old = idx.pref[ex.id];
           D.saveEntry({ id: old && old.id, kind: 'pref', day: old ? old.day : today(), data: stamp({ ex: ex.id, useAlt: !ex.usingAlt }) }).then(saved);
-        } })]));
+        } }));
     }
+    if (ex.sub) {
+      swaps.push(el('button', { type: 'button', class: 'quiet', text: 'Back to: ' + ex.planned, onclick: function () {
+        if (logged.length && !window.confirm('Remove the ' + logged.length + ' sets logged for ' + ex.name + '?')) return;
+        setSub(w, ex, null);
+      } }));
+    } else if (!state.subForm) {
+      swaps.push(el('button', { type: 'button', class: 'quiet', text: 'Did something else',
+        onclick: function () { state.subForm = true; render(); var f = document.getElementById('subName'); if (f) f.focus(); } }));
+    }
+    if (swaps.length) card.appendChild(el('div', { class: 'actions' }, swaps));
+    if (state.subForm && !ex.sub) card.appendChild(subForm(w, ex));
     if (ex.ladder) {
       var ladder = plan.hingeLadder;
       card.appendChild(el('p', { class: 'note', text: 'Hinge ladder: rung ' + (ex.rung + 1) + ' of ' + ladder.length +
@@ -410,7 +537,7 @@
     var exDone = doneHere >= ex.sets;
     root.appendChild(el('div', { class: 'nav2' }, [
       el('button', { type: 'button', class: 'quiet', text: '‹ Previous', disabled: state.ex === 0,
-        onclick: function () { state.ex--; state.message = ''; render(); window.scrollTo(0, 0); } }),
+        onclick: function () { state.ex--; state.message = ''; state.history = false; state.subForm = false; render(); window.scrollTo(0, 0); } }),
       isLast
         ? el('button', { type: 'button', class: exDone ? '' : 'quiet', text: 'Finish workout',
             onclick: function () {
@@ -418,7 +545,7 @@
               finishWorkout(w);
             } })
         : el('button', { type: 'button', class: exDone ? '' : 'quiet', text: 'Next ›',
-            onclick: function () { state.ex++; state.message = ''; render(); window.scrollTo(0, 0); } })
+            onclick: function () { state.ex++; state.message = ''; state.history = false; state.subForm = false; render(); window.scrollTo(0, 0); } })
     ]));
 
     root.appendChild(el('div', { class: 'actions' }, [el('button', { type: 'button', class: 'quiet', text: 'Discard workout',
@@ -447,7 +574,8 @@
       var reps = parseInt(rIn.value, 10);
       var weight = wIn ? parseFloat(wIn.value) : null;
       if (isNaN(reps) || reps <= 0) { state.message = 'Set ' + n + ': enter the ' + (ex.unit === 'sec' ? 'seconds' : 'reps') + ' first.'; render(); return; }
-      if (wIn && (isNaN(weight) || weight < 0)) { state.message = 'Set ' + n + ': enter the weight first.'; render(); return; }
+      if (wIn && ex.weightOptional && wIn.value.trim() === '') weight = null;        // e.g. a bodyweight movement
+      else if (wIn && (isNaN(weight) || weight < 0)) { state.message = 'Set ' + n + ': enter the weight first.'; render(); return; }
       state.message = '';
       delete state.draft[dk];
       var isNew = !have;
@@ -462,7 +590,7 @@
 
     return el('div', { class: 'setrow' + (have ? ' done' : '') + (ex.noWeight ? ' noweight' : '') }, [
       el('span', { class: 'setn', text: 'Set ' + n }),
-      wIn ? el('div', {}, [el('label', { for: 'w' + n, text: ex.perHand ? 'lb each' : 'lb' }), wIn]) : null,
+      wIn ? el('div', {}, [el('label', { for: 'w' + n, text: ex.weightOptional ? 'lb (if any)' : ex.perHand ? 'lb each' : 'lb' }), wIn]) : null,
       el('div', {}, [el('label', { for: 'r' + n, text: ex.unit === 'sec' ? 'seconds' : 'reps' }), rIn]),
       el('button', { type: 'button', class: have ? 'quiet' : '', text: have ? 'Update' : 'Save', onclick: save })
     ]);
@@ -563,7 +691,7 @@
     var byKey = {}, order = [];
     all.forEach(function (x) { if (!byKey[x.data.key]) { byKey[x.data.key] = []; order.push(x.data.key); } byKey[x.data.key].push(x); });
     var targets = {};
-    P.exercises(plan, w.data.session, rule, idx).forEach(function (ex) {
+    P.exercises(plan, w.data.session, rule, idx, w.data.subs).forEach(function (ex) {
       targets[ex.key] = ex;
       (ex.parts || []).forEach(function (p) { targets[p.key] = p; });
     });
